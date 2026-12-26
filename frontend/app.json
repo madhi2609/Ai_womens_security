@@ -1,0 +1,79 @@
+{
+  "expo": {
+    "name": "Womens Security",
+    "slug": "womens-security",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/images/womens-security-app-icon.png",
+    "android": {
+      "package": "com.anonymous.womenssecurity",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/womens-security-app-icon.png",
+        "backgroundColor": "#FFF0F7"
+      }
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow SafeSteps to use your location in the Safety Map or when you add it to an SOS alert or incident report."
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F8F6FF",
+          "image": "./assets/images/womens-security-logo.png.jpeg",
+          "imageWidth": 280,
+          "resizeMode": "contain",
+          "android": {
+            "backgroundColor": "#F8F6FF",
+            "imageWidth": 280
+          },
+          "ios": {
+            "backgroundColor": "#F8F6FF",
+            "imageWidth": 280,
+            "resizeMode": "contain"
+          }
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Allow SafeSteps to recognize a Voice SOS phrase while the SOS screen is open, use chatbot voice input, or record SOS video evidence.",
+          "speechRecognitionPermission": "Allow SafeSteps to recognize your configured Voice SOS phrase or transcribe chatbot voice input.",
+          "androidSpeechServicePackages": [
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.tts",
+            "com.google.android.as",
+            "com.samsung.android.bixby.agent"
+          ]
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false,
+          "enableBackgroundPlayback": false
+        }
+      ],
+      "@maplibre/maplibre-react-native",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SafeSteps to record visible video only after you opt in and your SOS alert is confirmed.",
+          "microphonePermission": "Allow SafeSteps to record audio during your opted-in SOS evidence video.",
+          "recordAudioAndroid": true,
+          "barcodeScannerEnabled": false
+        }
+      ],
+      "expo-video",
+      "expo-sharing",
+      "expo-asset",
+      "expo-status-bar"
+    ]
+  }
+}

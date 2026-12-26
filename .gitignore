@@ -179,3 +179,14 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+# Local build logs, caches, and validation artifacts
+frontend/.camera-evidence-validation/
+frontend/.gradle-userhome/
+frontend/android/.android-state/
+frontend/android/.kotlin/
+frontend/android-build-error.txt
+frontend/android-build-log.txt
+frontend/android/build-error.txt
+frontend/startup-log.txt
+.android/

@@ -1,0 +1,43 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+  repositories {
+    google()
+    mavenCentral()
+  }
+  dependencies {
+    classpath('com.android.tools.build:gradle')
+    classpath('com.facebook.react:react-native-gradle-plugin')
+    def kotlinVersion = findProperty('android.kotlinVersion')
+    classpath(kotlinVersion ? "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion" : 'org.jetbrains.kotlin:kotlin-gradle-plugin')
+  }
+}
+
+allprojects {
+  repositories {
+    google()
+    mavenCentral()
+    maven { url 'https://www.jitpack.io' }
+  }
+}
+
+// Keep Windows CMake/Ninja intermediates short. CMake still uses the real
+// project source paths, while its staging files live on D: to stay below MAX_PATH.
+// Standard Gradle/codegen outputs remain beside their modules on C:.
+if (System.getProperty('os.name').toLowerCase().contains('windows')) {
+  def safestepsBuildRoot = new File('D:/stmp/safesteps-build')
+
+  subprojects { nativeProject ->
+    def moduleKey = nativeProject.path.replace(':', '_').replaceAll('[^A-Za-z0-9_.-]', '_')
+    nativeProject.afterEvaluate {
+      def androidExtension = nativeProject.extensions.findByName('android')
+      def cmakeOptions = androidExtension?.externalNativeBuild?.cmake
+      if (cmakeOptions != null && cmakeOptions.path != null) {
+        cmakeOptions.buildStagingDirectory = new File(safestepsBuildRoot, "cxx/${moduleKey}")
+      }
+    }
+  }
+}
+
+apply plugin: "expo-root-project"
+apply plugin: "com.facebook.react.rootproject"

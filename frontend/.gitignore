@@ -1,0 +1,8 @@
+node_modules/
+.g/
+.expo/
+.expo-shared/
+dist/
+web-build/
+.env
+npm-debug.log*
