@@ -1,0 +1,8 @@
+C:\Projects\Ai_powered_womens_security\frontend\node_modules\expo-modules-core\android\build\expo-modules-v2-cpp\CMakeLists.txt
+C:\Projects\Ai_powered_womens_security\frontend\node_modules\expo-modules-core\android\build\expo-modules-v2-cpp\expo-jsi\CMakeLists.txt
+C:\Projects\Ai_powered_womens_security\frontend\node_modules\expo-modules-core\android\CMakeLists.txt
+C:\Projects\Ai_powered_womens_security\frontend\node_modules\expo-modules-core\android\cmake\common.cmake
+C:\Projects\Ai_powered_womens_security\frontend\node_modules\expo-modules-core\android\cmake\modulesV2.cmake
+C:\Projects\Ai_powered_womens_security\frontend\node_modules\expo-modules-core\android\cmake\pch-ccache.cmake
+C:\Projects\Ai_powered_womens_security\frontend\node_modules\expo-modules-core\android\cmake\prebuilt.cmake
+C:\Projects\Ai_powered_womens_security\frontend\node_modules\expo-modules-core\android\cmake\variables.cmake

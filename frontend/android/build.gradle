@@ -25,7 +25,7 @@ allprojects {
 // project source paths, while its staging files live on D: to stay below MAX_PATH.
 // Standard Gradle/codegen outputs remain beside their modules on C:.
 if (System.getProperty('os.name').toLowerCase().contains('windows')) {
-  def safestepsBuildRoot = new File('D:/stmp/safesteps-build')
+  def safestepsBuildRoot = new File(rootProject.projectDir, '.cxx-build')
 
   subprojects { nativeProject ->
     def moduleKey = nativeProject.path.replace(':', '_').replaceAll('[^A-Za-z0-9_.-]', '_')

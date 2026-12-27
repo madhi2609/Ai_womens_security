@@ -104,8 +104,9 @@ def _sos_response(alert: SOSAlert, user: User, db: Session) -> SOSAlertResponse:
         alert_id=alert.id,
         status="recorded",
         message=(
-            "The SOS alert was recorded. SMS statuses below describe per-contact "
-            "provider results. No emergency services were contacted by the backend."
+            "The SOS alert was recorded. Contact SMS status reflects the configured "
+            "provider result; delivery is confirmed only when the provider reports it. "
+            "No emergency services were contacted by the backend."
         ),
         user_name=user.name,
         emergency_contact_count=len(alert.emergency_contacts_snapshot),
@@ -172,20 +173,18 @@ def create_sos_alert(
             alert.emergency_contacts_snapshot.append(
                 {"name": contact.name, "phone": (normalized_phone or contact.phone)[:16]}
             )
-            db.add(
-                SOSContactSmsDelivery(
-                    sos_alert_id=alert.id,
-                    contact_id=contact.id,
-                    contact_name=contact.name[:100] or "Emergency contact",
-                    phone=(normalized_phone or contact.phone)[:16],
-                    status="pending" if normalized_phone else "invalid_number",
-                    error_code=None if normalized_phone else "invalid_indian_mobile",
-                    attempts=0,
-                )
-            )
+            db.add(SOSContactSmsDelivery(
+                sos_alert_id=alert.id,
+                contact_id=contact.id,
+                contact_name=contact.name[:100] or "Emergency contact",
+                phone=(normalized_phone or contact.phone)[:16],
+                status="pending" if normalized_phone else "invalid_number",
+                error_code=None if normalized_phone else "invalid_indian_mobile",
+                attempts=0,
+            ))
         db.commit()
         db.refresh(alert)
-        # The alert and its recipient snapshot are durable before any network call.
+        # Keep the durable SOS record before using the existing provider dispatcher.
         dispatch_sos_sms(db, alert)
         return _sos_response(alert, user, db)
     except IntegrityError:
@@ -215,6 +214,26 @@ def _get_owned_sos_alert(alert_id: int, user: User, db: Session) -> SOSAlert:
     if alert is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SOS alert not found.")
     return alert
+
+
+@router.post("/sos/alerts/{alert_id}/resolve", tags=["safety"])
+def resolve_sos_alert(
+    alert_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, int | str]:
+    alert = _get_owned_sos_alert(alert_id, user, db)
+    if alert.status != "resolved":
+        alert.status = "resolved"
+        db.add(ActivityRecord(
+            user_id=user.id,
+            activity_type="sos",
+            description="SOS alert marked resolved",
+            related_record_id=alert.id,
+            status="resolved",
+        ))
+        db.commit()
+    return {"alert_id": alert.id, "status": "resolved"}
 
 
 @router.get("/sos/alerts/{alert_id}/sms", response_model=SOSSmsRetryResponse, tags=["safety"])

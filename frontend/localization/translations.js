@@ -94,7 +94,7 @@ const translations = {
     "settings.saving": "Saving preference…",
     "settings.loadingPreferences": "Loading saved preferences…",
     "settings.resetConfirmTitle": "Reset settings?",
-    "settings.resetConfirmBody": "This restores theme, language, notification preferences, SOS evidence recording, and Voice SOS to their defaults.",
+    "settings.resetConfirmBody": "This restores theme, language, notification preferences, and SOS evidence recording to their defaults.",
     "settings.resetAction": "Reset",
     "settings.cancelAction": "Cancel",
     "chat.title": "SafeSteps Safety Assistant",

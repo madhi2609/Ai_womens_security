@@ -277,7 +277,7 @@ class SOSAlertResponse(BaseModel):
     longitude: float | None
     sms_status: Literal[
         "accepted", "delivered", "partially_accepted", "failed", "sending", "no_contacts",
-        "not_configured", "blocked_development", "simulated"
+        "not_configured", "blocked_development", "simulated", "device_managed"
     ]
     sms_deliveries: list[SOSContactSmsDeliveryResponse]
 
@@ -286,7 +286,7 @@ class SOSSmsRetryResponse(BaseModel):
     alert_id: int
     sms_status: Literal[
         "accepted", "delivered", "partially_accepted", "failed", "sending", "no_contacts",
-        "not_configured", "blocked_development", "simulated"
+        "not_configured", "blocked_development", "simulated", "device_managed"
     ]
     sms_deliveries: list[SOSContactSmsDeliveryResponse]
 

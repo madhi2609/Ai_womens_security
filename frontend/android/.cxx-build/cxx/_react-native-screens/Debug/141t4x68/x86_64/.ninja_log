@@ -1,0 +1,7 @@
+# ninja log v5
+1	2356	8200627016603695	CMakeFiles/rnscreens.dir/C_/Projects/Ai_powered_womens_security/frontend/node_modules/react-native-screens/cpp/RNScreensTurboModule.cpp.o	7d197c9b4380ef70
+60	2586	8200627018902723	CMakeFiles/rnscreens.dir/src/main/cpp/jni-adapter.cpp.o	a32f126679bbeebe
+36	4486	8200627037916826	CMakeFiles/rnscreens.dir/C_/Projects/Ai_powered_womens_security/frontend/node_modules/react-native-screens/cpp/RNSScreenRemovalListener.cpp.o	be73987c3a109689
+109	4697	8200627040016836	CMakeFiles/rnscreens.dir/src/main/cpp/OnLoad.cpp.o	4293ebe6803844b9
+124	12264	8200627115018775	CMakeFiles/rnscreens.dir/src/main/cpp/NativeProxy.cpp.o	b04de9c35452d7f8
+12270	13094	8200627121812301	C:/Projects/Ai_powered_womens_security/frontend/node_modules/react-native-screens/android/build/intermediates/cxx/Debug/141t4x68/obj/x86_64/librnscreens.so	9083aef7cb203534

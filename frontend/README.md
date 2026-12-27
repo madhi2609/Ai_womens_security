@@ -253,20 +253,13 @@ with no coordinates and the screen reports that location was unavailable.
 The endpoint does not accept a client timestamp; the server records receipt
 time. A successful response means only that SafeSteps recorded the alert; it
 does not contact emergency services. Dismissing the SOS screen does not cancel
-the recorded alert. Voice SOS is an optional foreground trigger: exact phrase
-recognition runs only while the SOS screen is open and the app is active. The
-side-key control is a simulator, not hardware button detection. SOS evidence
-recording is enabled by default unless the user opts out, and only starts after
+the recorded alert. The side-key control is a simulator, not hardware button
+detection. SOS evidence recording is enabled by default unless the user opts out, and only starts after
 the backend confirms the alert. Authorized officers use the separate Officer
 Evidence Portal; every evidence list, playback, download, and deletion request
 is checked against server-side officer access.
 
-Voice SOS defaults to “Help me, activate SOS.” The saved phrase must contain at
-least three words, and activation requires an exact final transcript with
-confidence of at least 0.72. Similar or incomplete phrases are ignored. Android
-speech services may require network access; voice recognition does not run in
-the background or on the lock screen. There is no SMS provider configured in
-this backend: SOS alerts are stored and emergency contacts are snapshotted, but
+There is no SMS provider configured in this backend: SOS alerts are stored and emergency contacts are snapshotted, but
 the API explicitly reports that contacts and emergency services have not been
 notified.
 

@@ -1,0 +1,3 @@
+X:/frontend/android/.cxx-build/cxx/_react-native-screens/Debug/141t4x68/armeabi-v7a/CMakeFiles/rnscreens.dir
+X:/frontend/android/.cxx-build/cxx/_react-native-screens/Debug/141t4x68/armeabi-v7a/CMakeFiles/edit_cache.dir
+X:/frontend/android/.cxx-build/cxx/_react-native-screens/Debug/141t4x68/armeabi-v7a/CMakeFiles/rebuild_cache.dir

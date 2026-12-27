@@ -42,8 +42,8 @@
       [
         "expo-speech-recognition",
         {
-          "microphonePermission": "Allow SafeSteps to recognize a Voice SOS phrase while the SOS screen is open, use chatbot voice input, or record SOS video evidence.",
-          "speechRecognitionPermission": "Allow SafeSteps to recognize your configured Voice SOS phrase or transcribe chatbot voice input.",
+          "microphonePermission": "Allow SafeSteps to use chatbot voice input or record SOS video evidence.",
+          "speechRecognitionPermission": "Allow SafeSteps to transcribe chatbot voice input.",
           "androidSpeechServicePackages": [
             "com.google.android.googlequicksearchbox",
             "com.google.android.tts",

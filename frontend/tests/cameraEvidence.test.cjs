@@ -12,24 +12,23 @@ test('temporary camera test UI and screen are removed while SOS evidence capture
   assert.match(source, /alertId=\{captureAlertId\}/);
 });
 
-test('automatic SOS evidence mount is scheduled before awaiting the SMS workflow', () => {
+test('automatic SOS evidence mount is scheduled before awaiting direct SIM SMS dispatch', () => {
   const source = read('../screens/SOSScreen.js');
   const sosConfirmation = source.indexOf('stage=alert_confirmed');
   const evidenceMount = source.indexOf('setCaptureAlertId(response.alert_id)', sosConfirmation);
-  const smsAwait = source.indexOf('await sendDirectSimSms(response.alert_id', sosConfirmation);
+  const smsResult = source.indexOf('let effectiveSmsStatus = response.sms_status', sosConfirmation);
+  const simSmsAwait = source.indexOf('await sendDirectSimSms(', sosConfirmation);
   assert.ok(sosConfirmation >= 0);
   assert.ok(evidenceMount > sosConfirmation);
-  assert.ok(smsAwait > evidenceMount);
+  assert.ok(smsResult > evidenceMount);
+  assert.ok(simSmsAwait > evidenceMount);
+  assert.match(source, /setSmsDeliveries\(effectiveSmsDeliveries\)/);
   assert.match(source, /durationSeconds=\{recordingDuration\}/);
 });
 
-test('Voice SOS delegates to the shared SOS handler and preserves manual HOLD activation', () => {
+test('manual HOLD activation delegates through the shared SOS handler and sends direct SIM SMS when backend is unconfigured', () => {
   const source = read('../screens/SOSScreen.js');
-  assert.match(source, /Promise\.resolve\(handler\(activationTrigger\)\)/);
   assert.match(source, /activateEmergency\('hold-to-activate'/);
-  assert.match(source, /const handler = activateEmergencyRef\.current;/);
-  assert.match(source, /voiceActivationGuardRef\.current\.claim/);
-  assert.match(source, /activateEmergencyRef\.current\s*=\s*activateEmergency;/);
   const activateAt = source.indexOf('const activateEmergency = async');
   const evidenceConsentAt = source.indexOf('const enableEvidenceRecording = async', activateAt);
   const activation = source.slice(activateAt, evidenceConsentAt);
@@ -37,19 +36,43 @@ test('Voice SOS delegates to the shared SOS handler and preserves manual HOLD ac
   assert.match(activation, /getForegroundLocation\(/);
   assert.match(activation, /submitSOSAlert\(/);
   assert.match(activation, /persistSosActivation\(/);
+  assert.match(activation, /response\.sms_status/);
   assert.match(activation, /sendDirectSimSms\(/);
-  assert.match(activation, /backendSmsStillPending/);
-  assert.match(activation, /activation_method: \['voice', 'voice_test'\]\.includes\(trigger\)/);
-  assert.match(activation, /trigger === 'shake'/);
+  assert.match(activation, /activation_method: trigger === 'voice' \|\| trigger === 'shake' \? trigger : 'button'/);
+  assert.match(source, /getEmergencyContacts\(\)/);
+  assert.match(source, /formatSosSmsMessage\(/);
+  assert.match(source, /DirectSms\.sendSms\(/);
   assert.match(source, /lastConfirmedAlertIdRef\.current\s*=\s*response\.alert_id/);
   assert.match(source, /alertId=\{captureAlertId\}/);
+});
+
+test('shake and voice triggers delegate to the same idempotent SOS activation handler', () => {
+  const source = read('../screens/SOSScreen.js');
+  assert.match(source, /activateEmergencyRef\.current\?\.\('shake'\)/);
+  assert.match(source, /activateEmergencyRef\.current\?\.\('voice'\)/);
+  assert.match(source, /const activateEmergency = async/);
+  assert.match(source, /alertActiveRef\.current \|\| activationInProgressRef\.current/);
+});
+
+test('Android SOS starts SIM location sharing and stops it on resolve or account change', () => {
+  const source = read('../screens/SOSScreen.js');
+  const nativeService = read('../android/app/src/main/java/com/anonymous/womenssecurity/SOSLocationService.kt');
+  const nativeModule = read('../android/app/src/main/java/com/anonymous/womenssecurity/DirectSmsModule.kt');
+  assert.match(source, /startLiveLocationSharing\(alertId, String\(userId\), JSON\.stringify\(recipients\)\)/);
+  assert.match(source, /stopLiveLocationSharing\(alertId\)/);
+  assert.match(source, /previousUserId.*DirectSms/s);
+  assert.match(nativeService, /handler\.postDelayed\(this, 120_000\)/);
+  assert.match(nativeService, /SmsHelper\.sendSmsText\(/);
+  assert.match(nativeModule, /sendMultipartTextMessage\(/);
+  assert.match(nativeService, /ACTION_STOP/);
 });
 
 test('confirmed SOS exposes live GPS, backend, SMS, and evidence outcomes without changing manual activation', () => {
   const source = read('../screens/SOSScreen.js');
   assert.match(source, /GPS: \{runtimeDiagnostics\.gps\.startsWith\('captured'\) \? 'LOCATION CAPTURED'/);
-  assert.match(source, /Backend: \{runtimeDiagnostics\.backend\}/);
-  assert.match(source, /SMS: \{smsStatus \? getSmsDeliveryLabel\(smsStatus\) : 'NOT SENT'\}/);
+  assert.match(source, /Backend Status: \{runtimeDiagnostics\.backend\}/);
+  assert.match(source, /Emergency Contact SMS: \{smsStatus \? getSmsDeliveryLabel\(smsStatus\) : 'PENDING'\}/);
+  assert.match(source, /Last Location Update:/);
   assert.match(source, /Evidence: \{evidenceStatusLabel\}/);
   assert.match(source, /runtimeDiagnostics\.lastError/);
   assert.match(source, /FAILED: pendingEvidenceUri \? 'Upload failed; recording saved locally' : 'Recording failed'/);

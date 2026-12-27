@@ -24,6 +24,10 @@ export function submitSOSAlert(alert) {
   });
 }
 
+export function resolveSOSAlert(alertId) {
+  return authenticatedRequest(`/sos/alerts/${alertId}/resolve`, { method: "POST" });
+}
+
 export function getSOSAlertSmsStatus(alertId) {
   return authenticatedRequest(`/sos/alerts/${alertId}/sms`);
 }

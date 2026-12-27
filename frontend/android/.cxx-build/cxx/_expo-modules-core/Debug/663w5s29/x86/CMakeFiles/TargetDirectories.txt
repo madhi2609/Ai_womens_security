@@ -1,0 +1,9 @@
+X:/frontend/android/.cxx-build/cxx/_expo-modules-core/Debug/663w5s29/x86/CMakeFiles/expo-modules-pch.dir
+X:/frontend/android/.cxx-build/cxx/_expo-modules-core/Debug/663w5s29/x86/CMakeFiles/edit_cache.dir
+X:/frontend/android/.cxx-build/cxx/_expo-modules-core/Debug/663w5s29/x86/CMakeFiles/rebuild_cache.dir
+X:/frontend/android/.cxx-build/cxx/_expo-modules-core/Debug/663w5s29/x86/expo-modules-v2-build/CMakeFiles/expo-modules-v2.dir
+X:/frontend/android/.cxx-build/cxx/_expo-modules-core/Debug/663w5s29/x86/expo-modules-v2-build/CMakeFiles/edit_cache.dir
+X:/frontend/android/.cxx-build/cxx/_expo-modules-core/Debug/663w5s29/x86/expo-modules-v2-build/CMakeFiles/rebuild_cache.dir
+X:/frontend/android/.cxx-build/cxx/_expo-modules-core/Debug/663w5s29/x86/expo-modules-v2-build/expo-jsi-build/CMakeFiles/expo-jsi.dir
+X:/frontend/android/.cxx-build/cxx/_expo-modules-core/Debug/663w5s29/x86/expo-modules-v2-build/expo-jsi-build/CMakeFiles/edit_cache.dir
+X:/frontend/android/.cxx-build/cxx/_expo-modules-core/Debug/663w5s29/x86/expo-modules-v2-build/expo-jsi-build/CMakeFiles/rebuild_cache.dir

@@ -132,6 +132,19 @@ test("backend connection failures show a useful message", async () => {
   );
 });
 
+test("native Android fetch connection errors show a useful message", async () => {
+  const { api } = loadApi({
+    fetchError: new Error(
+      "fetch failed: java.net.ConnectException: Failed to connect to /127.0.0.1:8000"
+    ),
+  });
+
+  await assert.rejects(
+    api.apiRequest("/auth/login", { method: "POST", body: {} }),
+    /Could not reach the backend\. Check its address, network access, and firewall\./
+  );
+});
+
 test("invalid email, phone, and password remain invalid", () => {
   const validation = loadModule("services/validation.js");
 

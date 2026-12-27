@@ -1,0 +1,60 @@
+{
+  "buildFiles": [
+    "C:\\Projects\\Ai_powered_womens_security\\frontend\\node_modules\\expo-modules-core\\android\\build\\expo-modules-v2-cpp\\CMakeLists.txt",
+    "C:\\Projects\\Ai_powered_womens_security\\frontend\\node_modules\\expo-modules-core\\android\\build\\expo-modules-v2-cpp\\expo-jsi\\CMakeLists.txt",
+    "C:\\Projects\\Ai_powered_womens_security\\frontend\\node_modules\\expo-modules-core\\android\\CMakeLists.txt",
+    "C:\\Projects\\Ai_powered_womens_security\\frontend\\node_modules\\expo-modules-core\\android\\cmake\\common.cmake",
+    "C:\\Projects\\Ai_powered_womens_security\\frontend\\node_modules\\expo-modules-core\\android\\cmake\\modulesV2.cmake",
+    "C:\\Projects\\Ai_powered_womens_security\\frontend\\node_modules\\expo-modules-core\\android\\cmake\\pch-ccache.cmake",
+    "C:\\Projects\\Ai_powered_womens_security\\frontend\\node_modules\\expo-modules-core\\android\\cmake\\prebuilt.cmake",
+    "C:\\Projects\\Ai_powered_womens_security\\frontend\\node_modules\\expo-modules-core\\android\\cmake\\variables.cmake"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "C:\\Users\\VIGNESH\\AppData\\Local\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+      "-C",
+      "X:\\frontend\\android\\.cxx-build\\cxx\\_expo-modules-core\\Debug\\663w5s29\\armeabi-v7a",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "C:\\Users\\VIGNESH\\AppData\\Local\\Android\\Sdk\\cmake\\3.22.1\\bin\\ninja.exe",
+    "-C",
+    "X:\\frontend\\android\\.cxx-build\\cxx\\_expo-modules-core\\Debug\\663w5s29\\armeabi-v7a",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "expo-jsi::@5b3eadd6870513c21d1d": {
+      "toolchain": "toolchain",
+      "abi": "armeabi-v7a",
+      "artifactName": "expo-jsi",
+      "output": "X:\\frontend\\android\\.cxx-build\\cxx\\_expo-modules-core\\Debug\\663w5s29\\armeabi-v7a\\expo-modules-v2-build\\expo-jsi-build\\libexpo-jsi.a"
+    },
+    "expo-modules-pch::@6890427a1f51a3e7e1df": {
+      "toolchain": "toolchain",
+      "abi": "armeabi-v7a",
+      "artifactName": "expo-modules-pch",
+      "output": "X:\\frontend\\android\\.cxx-build\\cxx\\_expo-modules-core\\Debug\\663w5s29\\armeabi-v7a\\libexpo-modules-pch.a"
+    },
+    "expo-modules-v2::@2c96ef17bd4f6c2d4f44": {
+      "toolchain": "toolchain",
+      "abi": "armeabi-v7a",
+      "artifactName": "expo-modules-v2",
+      "output": "C:\\Projects\\Ai_powered_womens_security\\frontend\\node_modules\\expo-modules-core\\android\\build\\intermediates\\cxx\\Debug\\663w5s29\\obj\\armeabi-v7a\\libexpo-modules-v2.so",
+      "runtimeFiles": [
+        "X:\\frontend\\.g\\caches\\9.4.1\\transforms\\30c948bca7e1a145386e164f4a4997f2\\transformed\\react-android-0.88.1-debug\\prefab\\modules\\jsi\\libs\\android.armeabi-v7a\\libjsi.so"
+      ]
+    }
+  },
+  "toolchains": {
+    "toolchain": {
+      "cCompilerExecutable": "C:\\Users\\VIGNESH\\AppData\\Local\\Android\\Sdk\\ndk\\27.1.12297006\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang.exe",
+      "cppCompilerExecutable": "C:\\Users\\VIGNESH\\AppData\\Local\\Android\\Sdk\\ndk\\27.1.12297006\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\clang++.exe"
+    }
+  },
+  "cFileExtensions": [],
+  "cppFileExtensions": [
+    "cpp",
+    "cxx"
+  ]
+}

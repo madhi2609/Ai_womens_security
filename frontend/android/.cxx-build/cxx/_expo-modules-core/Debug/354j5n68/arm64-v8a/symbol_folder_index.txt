@@ -1,0 +1,1 @@
+C:\Projects\Ai_powered_womens_security\frontend\node_modules\expo-modules-core\android\build\intermediates\cxx\Debug\354j5n68\obj\arm64-v8a

@@ -118,6 +118,29 @@ class SOSSmsApiTests(unittest.TestCase):
         self.assertEqual(normalize_indian_mobile("+919876543210"), "+919876543210")
         self.assertIsNone(normalize_indian_mobile("+911234567890"))
 
+    def test_sos_recording_dispatches_configured_provider_sms(self):
+        self.add_contact()
+        with patch("app.services.sms_delivery.send_sms", return_value=("accepted", "SM-sos-test")) as send_sms:
+            response = self.post_alert("device-sms-record-0001")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["sms_status"], "accepted")
+        self.assertEqual(response.json()["sms_deliveries"][0]["status"], "accepted")
+        send_sms.assert_called_once()
+
+    def test_resolve_endpoint_is_owner_scoped_and_persists_status(self):
+        created = self.post_alert("sim-sos-resolve-0001")
+        alert_id = created.json()["alert_id"]
+        self.assertEqual(
+            self.client.post(f"/sos/alerts/{alert_id}/resolve", headers=self.other_headers).status_code,
+            404,
+        )
+        resolved = self.client.post(f"/sos/alerts/{alert_id}/resolve", headers=self.headers)
+        self.assertEqual(resolved.status_code, 200)
+        self.assertEqual(resolved.json()["status"], "resolved")
+        with self.session_factory() as db:
+            alert = db.scalar(select(SOSAlert).where(SOSAlert.id == alert_id))
+            self.assertEqual(alert.status, "resolved")
+
     def test_alert_is_persisted_before_provider_send_and_body_has_location(self):
         self.add_contact()
 

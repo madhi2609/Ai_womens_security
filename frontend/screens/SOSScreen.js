@@ -1,23 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AppState,
+  NativeEventEmitter,
   NativeModules,
   PermissionsAndroid,
   Platform,
   View,
   Text,
-  TextInput,
   TouchableOpacity,
   ScrollView,
   StyleSheet,
   Alert,
   Switch,
 } from 'react-native';
+import { Accelerometer } from 'expo-sensors';
+import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useAuth } from '../context/AuthContext';
-import { useSettings } from '../context/SettingsContext';
 import * as Location from 'expo-location';
-import { useIsFocused } from '@react-navigation/native';
 import {
   Camera,
   useCameraPermissions,
@@ -28,37 +28,34 @@ import SOSEvidenceCapture from '../components/SOSEvidenceCapture';
 import { getForegroundLocation } from '../services/location';
 import {
   claimSmsAlert,
-  filterSmsRecipients,
   formatSosSmsMessage,
   getPermissionDeniedDeliveries,
 } from '../services/smsPolicy.cjs';
 import {
   getEmergencyContacts,
+  resolveSOSAlert,
   getSOSAlertSmsStatus,
+  retrySOSAlertSms,
   submitSOSAlert,
   uploadSOSEvidence,
 } from '../services/safety';
 import { isValidIndianMobile, normalizeIndianMobile } from '../services/validation';
-import { DEFAULT_VOICE_SOS_PHRASE, VOICE_SOS_ENABLED_KEY, VOICE_SOS_PHRASE_KEY, ACTIVATION_COOLDOWN_MS, isValidEmergencyPhrase, evaluateVoiceRecognition, createVoiceActivationGuard } from '../services/voiceSos.cjs';
-import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
-import { Accelerometer } from 'expo-sensors';
-import {
-  SHAKE_SOS_ENABLED_KEY,
-  createShakeActivationDetector,
-} from '../services/shakeSos.cjs';
 
 const PENDING_EVIDENCE_KEY = 'pendingSOSEvidenceUpload_v1';
 const PENDING_SOS_REQUEST_KEY = 'pendingSOSRequestId_v1';
 const EVIDENCE_CONSENT_KEY = 'sosEvidenceConsent_v1';
-const SIM_SMS_STATUS_PREFIX = 'directSimSmsStatus_v1:';
+const SHAKE_SOS_ENABLED_KEY = 'shakeSosEnabled_v1';
+const VOICE_SOS_ENABLED_KEY = 'voiceSosEnabled_v1';
+const SIM_SMS_STATUS_PREFIX = 'directSimSmsStatus_v2:';
 const getSmsStatusMessage = (status) => ({
-  sending: 'SMS request is still in progress.',
+  sending: 'Sending SOS SMS to your saved emergency contacts…',
+  sent: 'Android confirmed SMS transmission. Carrier delivery is not yet confirmed.',
   accepted: 'SMS provider accepted the request; carrier delivery may be unconfirmed.',
   delivered: 'Carrier confirmed SMS delivery.',
   partially_accepted: 'SMS provider accepted some contacts and rejected or could not send others.',
-  partial: 'Android accepted some test SMS requests. Check each contact below.',
-  accepted_by_android: 'Android accepted the test SMS request. Carrier delivery confirmation is unavailable.',
-  partial_by_android: 'Android accepted some test SMS requests. Check each contact below.',
+  partial: 'Some contacts were sent an SMS; check individual results below.',
+  accepted_by_android: 'Android accepted the SMS request. Carrier delivery confirmation is unavailable.',
+  partial_by_android: 'Android accepted some SMS requests. Check each contact below.',
   failed: 'SMS could not be submitted for one or more contacts.',
   unknown: 'The app closed before it could record the SMS result. It was not resent to avoid duplicates; check the phone’s Messages app and contact before taking further action.',
   no_contacts: 'SOS recorded. No saved emergency contacts were found.',
@@ -71,8 +68,11 @@ const getSmsStatusMessage = (status) => ({
 }[status] || 'SMS status is unavailable.');
 
 const getSmsDeliveryLabel = (status) => {
+  if (status === 'sent') return 'SENT — Android confirmed transmission; delivery unconfirmed';
+  if (status === 'delivered') return 'DELIVERED — Android confirmed delivery';
+  if (status === 'partial') return 'PARTIALLY SENT';
   if (['sending', 'pending'].includes(status)) return 'SENDING';
-  if (['accepted', 'delivered', 'accepted_by_android', 'partial', 'partially_accepted', 'partial_by_android'].includes(status)) {
+  if (['sent', 'accepted', 'delivered', 'accepted_by_android', 'partial', 'partially_accepted', 'partial_by_android'].includes(status)) {
     if (['partial', 'partially_accepted', 'partial_by_android'].includes(status)) return 'SENT — some contacts accepted';
     return status === 'delivered'
       ? 'SENT — carrier confirmed delivery'
@@ -86,28 +86,9 @@ const getSmsDeliveryLabel = (status) => {
 
 const SOSScreen = () => {
   const { user } = useAuth();
-  const { preferences } = useSettings();
-  const recognitionLocale = preferences.language === 'ta' ? 'ta-IN' : preferences.language === 'kn' ? 'kn-IN' : 'en-IN';
-  const isFocused = useIsFocused();
   const [alertActive, setAlertActive] = useState(false);
   const [emergencyState, setEmergencyState] = useState('IDLE');
-  const [voiceEnabled, setVoiceEnabled] = useState(false);
-  const [shakeEnabled, setShakeEnabled] = useState(true);
-  const [shakePreferenceLoaded, setShakePreferenceLoaded] = useState(false);
-  const [shakeStatus, setShakeStatus] = useState('Shake SOS Ready');
-  const [voicePreferenceLoaded, setVoicePreferenceLoaded] = useState(false);
-  const [voicePhrase, setVoicePhrase] = useState(DEFAULT_VOICE_SOS_PHRASE);
-  const [voicePhraseDraft, setVoicePhraseDraft] = useState(DEFAULT_VOICE_SOS_PHRASE);
-  const [voiceStatus, setVoiceStatus] = useState('Voice SOS Disabled');
-  const [voicePermissionStatus, setVoicePermissionStatus] = useState('checking');
-  const [voiceError, setVoiceError] = useState('');
-  const [voiceTestMode, setVoiceTestMode] = useState(false);
-  const [voiceEndToEndTestMode, setVoiceEndToEndTestMode] = useState(false);
-  const [voiceTranscript, setVoiceTranscript] = useState('');
   const [runtimeDiagnostics, setRuntimeDiagnostics] = useState({
-    voiceMode: 'OFF',
-    recognizedPhrase: 'none',
-    phraseMatch: 'not evaluated',
     handler: 'idle',
     gps: 'not requested',
     backend: 'not requested',
@@ -121,6 +102,10 @@ const SOSScreen = () => {
   });
   const [appIsActive, setAppIsActive] = useState(AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
   const [recordingDuration, setRecordingDuration] = useState(60);
+  const [shakeEnabled, setShakeEnabled] = useState(true);
+  const [shakePreferenceLoaded, setShakePreferenceLoaded] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState('Voice SOS is off');
 
   // Hold-to-activate (press-and-hold) state
   const [holdProgress, setHoldProgress] = useState(0); // 0..100
@@ -138,26 +123,20 @@ const SOSScreen = () => {
   const alertActiveRef = useRef(alertActive);
   const activationInProgressRef = useRef(false);
   const evidenceRetryInProgressRef = useRef(false);
-  const voiceActivationGuardRef = useRef(createVoiceActivationGuard());
-  const voiceEnabledRef = useRef(false);
-  const voiceTestModeRef = useRef(false);
-  const voiceEndToEndTestModeRef = useRef(false);
-  const voicePhraseRef = useRef(DEFAULT_VOICE_SOS_PHRASE);
-  const voiceHandledRef = useRef(false);
-  const shakeDetectorRef = useRef(createShakeActivationDetector());
-  const speechStartRef = useRef(null);
-  const speechRestartTimerRef = useRef(null);
-  const speechTimeoutRef = useRef(null);
   const lastConfirmedAlertIdRef = useRef(null);
   const sosRequestIdRef = useRef(null);
   const sentSimSmsAlertIdsRef = useRef(new Set());
   const currentUserIdRef = useRef(user?.id);
   const activateEmergencyRef = useRef(null);
+  const shakePeaksRef = useRef([]);
+  const lastShakePeakRef = useRef(0);
 
   const [notificationMessage, setNotificationMessage] = useState('');
   const [smsStatus, setSmsStatus] = useState('');
   const [smsAlertId, setSmsAlertId] = useState(null);
   const [smsDeliveries, setSmsDeliveries] = useState([]);
+  const [lastLocationUpdate, setLastLocationUpdate] = useState(null);
+  const locationShareTimerRef = useRef(null);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [microphonePermission, requestMicrophonePermission] = useMicrophonePermissions();
   const [evidenceConsent, setEvidenceConsent] = useState(false);
@@ -183,6 +162,194 @@ const SOSScreen = () => {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    AsyncStorage.multiGet([SHAKE_SOS_ENABLED_KEY, VOICE_SOS_ENABLED_KEY]).then(([shake, voice]) => {
+      if (!active) return;
+      setShakeEnabled(shake?.[1] !== 'false');
+      setVoiceEnabled(voice?.[1] === 'true');
+      setShakePreferenceLoaded(true);
+    }).catch(() => setShakePreferenceLoaded(true));
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!shakePreferenceLoaded || !shakeEnabled || !appIsActive || alertActive) {
+      shakePeaksRef.current = [];
+      return undefined;
+    }
+    Accelerometer.setUpdateInterval(200);
+    const subscription = Accelerometer.addListener(({ x, y, z }) => {
+      const magnitude = Math.sqrt(x * x + y * y + z * z);
+      const now = Date.now();
+      if (magnitude < 2.4 || now - lastShakePeakRef.current < 280) return;
+      lastShakePeakRef.current = now;
+      shakePeaksRef.current = [...shakePeaksRef.current.filter((time) => now - time < 1700), now];
+      if (shakePeaksRef.current.length >= 3) {
+        shakePeaksRef.current = [];
+        activateEmergencyRef.current?.('shake');
+      }
+    });
+    return () => subscription.remove();
+  }, [shakePreferenceLoaded, shakeEnabled, appIsActive, alertActive]);
+
+  useEffect(() => {
+    if (!voiceEnabled || !appIsActive || alertActive) {
+      try { ExpoSpeechRecognitionModule.abort(); } catch {}
+      return undefined;
+    }
+    let active = true;
+    let listening = false;
+    let restartTimer;
+    const subscriptions = [];
+    const start = () => {
+      if (!active || listening || alertActiveRef.current) return;
+      if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
+        setVoiceStatus('Speech recognition unavailable');
+        return;
+      }
+      try {
+        listening = true;
+        ExpoSpeechRecognitionModule.start({ lang: 'en-IN', interimResults: true, maxAlternatives: 3, continuous: false, contextualStrings: ['Help me activate SOS'] });
+        setVoiceStatus('Listening for “Help me activate SOS”');
+      } catch (error) {
+        listening = false;
+        setVoiceStatus(error?.message || 'Voice recognition failed');
+      }
+    };
+    subscriptions.push(ExpoSpeechRecognitionModule.addListener('result', (event) => {
+      const heard = (event?.results || []).flatMap((item) => item?.alternatives || [item])
+        .map((item) => String(item?.transcript || '').toLowerCase().replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim());
+      if (heard.some((phrase) => phrase.includes('help me activate sos'))) {
+        listening = false;
+        setVoiceStatus('SOS phrase recognized');
+        activateEmergencyRef.current?.('voice');
+      }
+    }));
+    subscriptions.push(ExpoSpeechRecognitionModule.addListener('end', () => {
+      listening = false;
+      if (active && !alertActiveRef.current) restartTimer = setTimeout(start, 500);
+    }));
+    subscriptions.push(ExpoSpeechRecognitionModule.addListener('error', () => {
+      listening = false;
+      if (active && !alertActiveRef.current) restartTimer = setTimeout(start, 1200);
+    }));
+    start();
+    return () => {
+      active = false;
+      if (restartTimer) clearTimeout(restartTimer);
+      subscriptions.forEach((subscription) => subscription.remove());
+      try { ExpoSpeechRecognitionModule.abort(); } catch {}
+    };
+  }, [voiceEnabled, appIsActive, alertActive]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android' || !NativeModules.DirectSms) return undefined;
+    const emitter = new NativeEventEmitter(NativeModules.DirectSms);
+    const subscription = emitter.addListener('DirectSmsStatus', (event) => {
+      const parts = String(event?.deliveryId || '').split(':');
+      const [eventUserId, eventAlertId, eventContactId, eventKind] = parts;
+      if (eventUserId !== String(currentUserIdRef.current) || Number(eventAlertId) !== smsAlertId) return;
+      if (event?.updatedAt) {
+        const parsedTimestamp = Date.parse(event.updatedAt);
+        if (Number.isFinite(parsedTimestamp)) setLastLocationUpdate(new Date(parsedTimestamp).toISOString());
+      }
+      setSmsDeliveries((current) => {
+        const isLocationUpdate = eventKind === 'location';
+        const found = current.some((delivery) => delivery.deliveryId === event.deliveryId);
+        let next = current;
+        if (found) {
+          next = current.map((delivery) => delivery.deliveryId !== event.deliveryId ? delivery : ({
+            ...delivery,
+            status: event.status,
+            error_code: event.errorCode || (event.status === 'sent' || event.status === 'delivered' ? null : delivery.error_code),
+            error_message: event.errorMessage || (event.status === 'sent' || event.status === 'delivered' ? null : delivery.error_message),
+          }));
+        } else if (isLocationUpdate) {
+          const matchesRow = (delivery) => (
+            delivery.contact_id != null
+              ? String(delivery.contact_id) === eventContactId
+              : String(delivery.id) === eventContactId
+          );
+          if (!current.some(matchesRow)) return current;
+          next = current.map((delivery) => (
+            !matchesRow(delivery)
+              ? delivery
+              : ({
+                ...delivery,
+                deliveryId: event.deliveryId,
+                status: event.status,
+                error_code: event.errorCode || null,
+                error_message: event.errorMessage || null,
+              })
+          ));
+        } else {
+          return current;
+        }
+        const sentCount = next.filter((item) => ['sent', 'delivered', 'accepted', 'accepted_by_android'].includes(item.status)).length;
+        const failedCount = next.filter((item) => ['failed', 'invalid_number', 'permission_denied'].includes(item.status)).length;
+        const status = failedCount && sentCount ? 'partial' : failedCount === next.length && next.length ? 'failed' : sentCount === next.length && next.length ? 'sent' : 'sending';
+        setSmsStatus(status);
+        AsyncStorage.setItem(`${SIM_SMS_STATUS_PREFIX}${eventUserId}:${eventAlertId}`, JSON.stringify({ status, deliveries: next })).catch(() => {});
+        return next;
+      });
+    });
+    return () => subscription.remove();
+  }, [smsAlertId]);
+
+  useEffect(() => {
+    if (locationShareTimerRef.current) clearInterval(locationShareTimerRef.current);
+    if (Platform.OS === 'android' || !NativeModules.DirectSms?.sendSms || !alertActive || !appIsActive || !Number.isInteger(smsAlertId) || !user?.id) return undefined;
+    const interval = setInterval(async () => {
+      const userId = user.id;
+      try {
+        const position = await getForegroundLocation({ accuracy: Location.Accuracy.High, timeoutMs: 15000 });
+        if (!alertActiveRef.current || currentUserIdRef.current !== userId) return;
+        const coords = { latitude: position.coords.latitude, longitude: position.coords.longitude };
+        if (!Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude)
+          || coords.latitude < -90 || coords.latitude > 90
+          || coords.longitude < -180 || coords.longitude > 180) {
+          throw new Error('GPS returned invalid coordinates; no location SMS was sent.');
+        }
+        const timestamp = new Date().toISOString();
+        setLastLocationUpdate(timestamp);
+        const contacts = await getEmergencyContacts();
+        const outcomes = [];
+        for (const contact of contacts) {
+          if (!alertActiveRef.current || currentUserIdRef.current !== userId) break;
+          const phone = contact.phone || contact.phone_number || '';
+          const normalizedPhone = normalizeIndianMobile(phone);
+          if (!normalizedPhone) continue;
+          const deliveryId = `${userId}:${smsAlertId}:${contact.id}:location:${Date.now()}`;
+          const entry = { id: contact.id, contact_name: contact.name || 'Emergency contact', phone: normalizedPhone, deliveryId, status: 'sending' };
+          setSmsDeliveries((current) => [...current.filter((row) => row.id !== contact.id), entry]);
+          try {
+            await NativeModules.DirectSms.sendSms(normalizedPhone, `SafeSteps SOS location update · ${timestamp}\nhttps://www.google.com/maps?q=${coords.latitude},${coords.longitude}`, deliveryId);
+            outcomes.push({ ...entry, status: 'sent' });
+          } catch (error) {
+            outcomes.push({ ...entry, status: 'failed', error_code: error?.code || 'SMS_SEND_FAILED' });
+          }
+        }
+        setSmsDeliveries((current) => current.map((row) => outcomes.find((entry) => entry.id === row.id) || row));
+        setNotificationMessage(`Live location update sent at ${new Date(timestamp).toLocaleTimeString()}.`);
+      } catch (error) {
+        setRuntimeDiagnostics((current) => ({ ...current, gps: 'unavailable', lastError: error?.message || 'Location update unavailable.' }));
+      }
+    }, 120000);
+    locationShareTimerRef.current = interval;
+    return () => clearInterval(interval);
+  }, [alertActive, appIsActive, smsAlertId, user?.id]);
+
+  useEffect(() => {
+    const previousUserId = currentUserIdRef.current;
+    if (previousUserId && String(previousUserId) !== String(user?.id) && Platform.OS === 'android' && Number.isInteger(lastConfirmedAlertIdRef.current)) {
+      try {
+        const stopRequest = NativeModules.DirectSms?.stopLiveLocationSharing?.(lastConfirmedAlertIdRef.current);
+        stopRequest?.catch?.((error) => console.warn('Could not stop prior user SOS location service during account change:', error?.message || error));
+      } catch (error) {
+        console.warn('Could not stop prior user SOS location service during account change:', error?.message || error);
+      }
+      lastConfirmedAlertIdRef.current = null;
+    }
     currentUserIdRef.current = user?.id;
     let mounted = true;
     setSmsStatus('');
@@ -204,21 +371,24 @@ const SOSScreen = () => {
       }
       lastConfirmedAlertIdRef.current = session.id;
       setSmsAlertId(session.id);
-      const stored = await AsyncStorage.getItem(`${SIM_SMS_STATUS_PREFIX}${session.id}`);
+      const stored = await AsyncStorage.getItem(`${SIM_SMS_STATUS_PREFIX}${user.id}:${session.id}`);
       if (!mounted) return;
+      let hasLocalSmsResult = false;
       if (stored) {
         const sms = JSON.parse(stored);
-        sentSimSmsAlertIdsRef.current.add(`${user.id}:${session.id}`);
-        setSmsStatus(sms.status === 'sending' ? 'unknown' : sms.status);
+        const restoredStatus = sms.status === 'sending' ? 'unknown' : sms.status;
+        setSmsStatus(restoredStatus);
         setSmsDeliveries(sms.deliveries || []);
+        hasLocalSmsResult = Array.isArray(sms.deliveries) && sms.deliveries.some((row) => Boolean(row?.deliveryId));
       }
       try {
         const backendSms = await getSOSAlertSmsStatus(session.id);
-        if (!mounted) return;
-        console.info(`[SOS SMS] stage=status_restored_from_backend alert_id=${session.id} overall=${backendSms.sms_status}`);
-        if (!stored || ['unknown', 'sending'].includes(JSON.parse(stored)?.status)) {
+        if (!mounted || currentUserIdRef.current !== user.id) return;
+        const backendActuallySent = ['accepted', 'delivered'].includes(backendSms.sms_status);
+        if (backendSms.sms_status !== 'device_managed' && (backendActuallySent || !hasLocalSmsResult)) {
           setSmsStatus(backendSms.sms_status || 'unknown');
           setSmsDeliveries(backendSms.sms_deliveries || []);
+          await AsyncStorage.setItem(`${SIM_SMS_STATUS_PREFIX}${user.id}:${session.id}`, JSON.stringify(backendSms));
         }
       } catch (error) {
         if (__DEV__) console.warn(`[SOS SMS] stage=backend_status_restore_failed alert_id=${session.id} error=${error?.message || error}`);
@@ -228,66 +398,6 @@ const SOSScreen = () => {
     });
     return () => { mounted = false; };
   }, [user?.id]);
-
-  useEffect(() => {
-    let mounted = true;
-    AsyncStorage.getItem(SHAKE_SOS_ENABLED_KEY)
-      .then((saved) => {
-        if (mounted) {
-          setShakeEnabled(saved !== 'false');
-          setShakePreferenceLoaded(true);
-        }
-      })
-      .catch((error) => {
-        if (mounted) {
-          setShakePreferenceLoaded(true);
-          setShakeStatus('Saved Shake SOS setting could not be loaded.');
-          if (__DEV__) console.warn('[Shake SOS] preference restore failed:', error?.message || error);
-        }
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!shakeEnabled || !shakePreferenceLoaded || !isFocused || !appIsActive) {
-      shakeDetectorRef.current.reset();
-      return undefined;
-    }
-
-    let subscription;
-    let mounted = true;
-    const startShakeDetection = async () => {
-      try {
-        const available = await Accelerometer.isAvailableAsync();
-        if (!mounted || !available) {
-          if (mounted) setShakeStatus('Accelerometer unavailable on this device.');
-          return;
-        }
-        Accelerometer.setUpdateInterval(100);
-        subscription = Accelerometer.addListener(({ x, y, z }) => {
-          if (shakeDetectorRef.current.evaluate(x, y, z)) {
-            setShakeStatus('Shake detected — activating SOS.');
-            activateEmergencyRef.current?.('shake');
-          }
-        });
-        setShakeStatus('Shake SOS Active');
-      } catch (error) {
-        if (mounted) {
-          setShakeStatus('Shake SOS could not start.');
-          if (__DEV__) console.warn('[Shake SOS] sensor start failed:', error?.message || error);
-        }
-      }
-    };
-
-    startShakeDetection();
-    return () => {
-      mounted = false;
-      subscription?.remove();
-      shakeDetectorRef.current.reset();
-    };
-  }, [appIsActive, isFocused, shakeEnabled, shakePreferenceLoaded]);
 
   useEffect(() => {
     let isMounted = true;
@@ -312,33 +422,6 @@ const SOSScreen = () => {
     return () => {
       isMounted = false;
     };
-  }, []);
-
-  useEffect(() => {
-    let isMounted = true;
-    AsyncStorage.multiGet([VOICE_SOS_ENABLED_KEY, VOICE_SOS_PHRASE_KEY])
-      .then(([enabled, phrase]) => {
-        if (!isMounted) return;
-        const savedPhrase = phrase?.[1] || DEFAULT_VOICE_SOS_PHRASE;
-        setVoicePhrase(savedPhrase);
-        setVoicePhraseDraft(savedPhrase);
-        voicePhraseRef.current = savedPhrase;
-        const isEnabled = enabled?.[1] === 'true';
-        setVoiceEnabled(isEnabled);
-        voiceEnabledRef.current = isEnabled;
-        setRuntimeDiagnostics((current) => ({ ...current, voiceMode: isEnabled ? 'ACTUAL' : 'OFF' }));
-      })
-      .catch((error) => {
-        if (__DEV__) console.warn('[Voice SOS] preference restore failed:', error?.message || error);
-        if (isMounted) setVoiceError('Saved Voice SOS settings could not be loaded.');
-      })
-      .finally(() => { if (isMounted) setVoicePreferenceLoaded(true); });
-    ExpoSpeechRecognitionModule.getPermissionsAsync()
-      .then((permission) => {
-        if (isMounted) setVoicePermissionStatus(permission.granted ? 'granted' : permission.canAskAgain === false ? 'blocked in device settings' : 'not granted');
-      })
-      .catch(() => { if (isMounted) setVoicePermissionStatus('unavailable'); });
-    return () => { isMounted = false; };
   }, []);
 
   useEffect(() => {
@@ -399,384 +482,6 @@ const SOSScreen = () => {
     };
   }, []);
 
-  const toggleVoiceSOS = async (enabled) => {
-    if (!enabled) {
-      voiceEnabledRef.current = false;
-      voiceTestModeRef.current = false;
-      voiceEndToEndTestModeRef.current = false;
-      setVoiceTestMode(false);
-      setVoiceEndToEndTestMode(false);
-      setVoiceEnabled(false);
-      setVoiceStatus('Voice SOS Disabled');
-      setVoiceError('');
-      setRuntimeDiagnostics((current) => ({ ...current, voiceMode: 'OFF' }));
-      await AsyncStorage.setItem(VOICE_SOS_ENABLED_KEY, 'false');
-      try { ExpoSpeechRecognitionModule.abort(); } catch {}
-      return;
-    }
-    if (voiceTestModeRef.current) {
-      voiceTestModeRef.current = false;
-      setVoiceTestMode(false);
-      try { ExpoSpeechRecognitionModule.abort(); } catch {}
-    }
-    if (voiceEndToEndTestModeRef.current) {
-      voiceEndToEndTestModeRef.current = false;
-      setVoiceEndToEndTestMode(false);
-      try { ExpoSpeechRecognitionModule.abort(); } catch {}
-    }
-    if (!isValidEmergencyPhrase(voicePhrase)) {
-      setVoiceError('Choose a phrase with at least three words and 12 characters, then save it.');
-      setVoiceStatus('Recognition Failed');
-      return;
-    }
-    try {
-      setVoiceStatus('Requesting Microphone Permission');
-      setVoiceError('');
-      if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) throw new Error('Android speech recognition is unavailable on this device.');
-      setVoiceStatus('Requesting Microphone Permission');
-      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
-      setVoicePermissionStatus(permission.granted ? 'granted' : permission.canAskAgain === false ? 'blocked in device settings' : 'denied');
-      if (!permission.granted) throw new Error('Microphone permission is required. Enable it in Android Settings to use Voice SOS.');
-      await AsyncStorage.setItem(VOICE_SOS_ENABLED_KEY, 'true');
-      voiceEnabledRef.current = true;
-      setVoiceEnabled(true);
-      setVoiceError('');
-      setVoiceStatus('Initializing Recognition');
-      setRuntimeDiagnostics((current) => ({ ...current, voiceMode: 'ACTUAL', phraseMatch: 'waiting for complete phrase', handler: 'idle' }));
-    } catch (error) {
-      voiceEnabledRef.current = false;
-      setVoiceEnabled(false);
-      setVoiceStatus('Recognition Failed');
-      setVoiceError(error?.message || 'Voice recognition could not be enabled.');
-    }
-  };
-
-  const saveVoicePhrase = async () => {
-    const phrase = voicePhraseDraft.trim();
-    if (!isValidEmergencyPhrase(phrase)) {
-      setVoiceError('Use at least three words and 12 characters to reduce accidental matches.');
-      return;
-    }
-    try {
-      await AsyncStorage.setItem(VOICE_SOS_PHRASE_KEY, phrase);
-      voicePhraseRef.current = phrase;
-      setVoicePhrase(phrase);
-      setVoicePhraseDraft(phrase);
-      setVoiceError('');
-      setNotificationMessage('Emergency phrase saved.');
-    } catch (error) {
-      setVoiceError(error?.message || 'Emergency phrase could not be saved.');
-    }
-  };
-
-  const testVoiceRecognition = async () => {
-    if (voiceEnabledRef.current || voiceEndToEndTestModeRef.current) {
-      setVoiceError('Turn off actual Voice SOS before starting the recognition-only test.');
-      return;
-    }
-    if (voiceTestModeRef.current) return;
-    try {
-      setVoiceStatus('Requesting Microphone Permission');
-      setVoiceError('');
-      if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) throw new Error('Android speech recognition is unavailable on this device.');
-      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
-      setVoicePermissionStatus(permission.granted ? 'granted' : permission.canAskAgain === false ? 'blocked in device settings' : 'denied');
-      if (!permission.granted) throw new Error('Microphone permission is required for the recognition test.');
-      voiceTestModeRef.current = true;
-      setVoiceTestMode(true);
-      setVoiceError('');
-      setVoiceStatus('Initializing Recognition');
-      setRuntimeDiagnostics((current) => ({ ...current, voiceMode: 'TEST', phraseMatch: 'waiting for complete phrase', handler: 'not invoked (recognition-only test)' }));
-    } catch (error) {
-      setVoiceStatus('Recognition Failed');
-      setVoiceError(error?.message || 'Voice recognition test could not start.');
-    }
-  };
-
-  const beginVoiceEndToEndTest = async () => {
-    try {
-      if (!__DEV__) return;
-      if (voiceEnabledRef.current) {
-        throw new Error('Turn off actual Voice SOS before starting the development full-flow test.');
-      }
-      if (voiceTestModeRef.current) {
-        throw new Error('Stop recognition-only testing before arming the end-to-end test.');
-      }
-      setVoiceStatus('Requesting Microphone Permission');
-      setVoiceError('');
-      if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
-        throw new Error('Android speech recognition is unavailable on this device.');
-      }
-      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
-      setVoicePermissionStatus(permission.granted ? 'granted' : permission.canAskAgain === false ? 'blocked in device settings' : 'denied');
-      if (!permission.granted) throw new Error('Microphone permission is required for the end-to-end test.');
-      voiceEndToEndTestModeRef.current = true;
-      setVoiceEndToEndTestMode(true);
-      setVoiceError('');
-      setVoiceStatus('Initializing Recognition');
-      setRuntimeDiagnostics((current) => ({ ...current, voiceMode: 'DEVELOPMENT_TEST', phraseMatch: 'waiting for complete phrase', handler: 'armed; not invoked yet' }));
-      console.info('[Voice SOS] stage=development_e2e_armed sms_policy=backend_and_frontend_allowlists_only');
-    } catch (error) {
-      voiceEndToEndTestModeRef.current = false;
-      setVoiceEndToEndTestMode(false);
-      setVoiceStatus('Recognition Failed');
-      setVoiceError(error?.message || 'Voice SOS end-to-end test could not start.');
-    }
-  };
-
-  const confirmVoiceEndToEndTest = () => {
-    if (!__DEV__) return;
-    if (voiceEndToEndTestModeRef.current) {
-      voiceEndToEndTestModeRef.current = false;
-      setVoiceEndToEndTestMode(false);
-      try { ExpoSpeechRecognitionModule.abort(); } catch {}
-      setVoiceStatus(voiceEnabledRef.current ? 'Initializing Recognition' : 'Voice SOS Disabled');
-      return;
-    }
-    Alert.alert(
-      'Arm development Voice SOS test?',
-      'Speaking the saved phrase will create a real SOS test record, request location, and start evidence recording if enabled. SMS is restricted to explicitly configured development test numbers. Do not arm this test unless you are prepared for an SOS record and camera recording.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Arm test', onPress: () => { void beginVoiceEndToEndTest(); } },
-      ]
-    );
-  };
-
-  useEffect(() => { voicePhraseRef.current = voicePhrase; }, [voicePhrase]);
-  useEffect(() => { voiceEnabledRef.current = voiceEnabled; }, [voiceEnabled]);
-  useEffect(() => { voiceTestModeRef.current = voiceTestMode; }, [voiceTestMode]);
-  useEffect(() => { voiceEndToEndTestModeRef.current = voiceEndToEndTestMode; }, [voiceEndToEndTestMode]);
-
-  useEffect(() => {
-    if (!voicePreferenceLoaded) return undefined;
-    const subscriptions = [];
-    let mounted = true;
-    let recognitionRunning = false;
-    const getRecognitionMode = () => voiceTestModeRef.current
-      ? 'TEST'
-      : voiceEndToEndTestModeRef.current
-        ? 'DEVELOPMENT_TEST'
-        : voiceEnabledRef.current
-          ? 'ACTUAL'
-          : 'OFF';
-    const canListen = () => mounted && isFocused && appIsActive && !alertActiveRef.current && getRecognitionMode() !== 'OFF';
-    const clearRecognitionTimeout = () => {
-      if (speechTimeoutRef.current) clearTimeout(speechTimeoutRef.current);
-      speechTimeoutRef.current = null;
-    };
-    const scheduleRestart = (delay = 500) => {
-      if (!canListen()) return;
-      if (speechRestartTimerRef.current) clearTimeout(speechRestartTimerRef.current);
-      speechRestartTimerRef.current = setTimeout(() => {
-        speechRestartTimerRef.current = null;
-        start();
-      }, delay);
-    };
-    const stop = () => {
-      recognitionRunning = false;
-      clearRecognitionTimeout();
-      if (speechRestartTimerRef.current) clearTimeout(speechRestartTimerRef.current);
-      speechRestartTimerRef.current = null;
-      try { ExpoSpeechRecognitionModule.abort(); } catch {}
-    };
-    const start = () => {
-      if (!canListen() || recognitionRunning) return;
-      if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
-        setVoiceStatus('Recognition Failed');
-        setVoiceError('Speech recognition is unavailable. Install or enable a compatible Android speech recognition service.');
-        return;
-      }
-      try {
-        recognitionRunning = true;
-        voiceHandledRef.current = false;
-        setVoiceStatus('Initializing Recognition');
-        setVoiceError('');
-        clearRecognitionTimeout();
-        speechTimeoutRef.current = setTimeout(() => {
-          if (!mounted || !recognitionRunning) return;
-          recognitionRunning = false;
-          setVoiceStatus('Recognition Failed');
-          setVoiceError('Speech recognition timed out before the service started. Check the Android speech service and try again.');
-          try { ExpoSpeechRecognitionModule.abort(); } catch {}
-        }, 15000);
-        ExpoSpeechRecognitionModule.start({
-          lang: recognitionLocale,
-          interimResults: true,
-          maxAlternatives: 5,
-          continuous: false,
-          contextualStrings: [voicePhraseRef.current],
-          androidIntentOptions: {
-            EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS: 2500,
-            EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS: 1800,
-          },
-        });
-      } catch (error) {
-        recognitionRunning = false;
-        clearRecognitionTimeout();
-        setVoiceStatus('Recognition Failed');
-        setVoiceError(error?.message || 'Android speech recognition could not start.');
-      }
-    };
-    speechStartRef.current = start;
-    subscriptions.push(ExpoSpeechRecognitionModule.addListener('start', () => {
-      if (!mounted || !canListen()) return;
-      clearRecognitionTimeout();
-      setVoiceStatus('Listening');
-    }));
-    subscriptions.push(ExpoSpeechRecognitionModule.addListener('result', (event) => {
-      if (!mounted || !canListen() || voiceHandledRef.current) return;
-      const mode = getRecognitionMode();
-      const results = Array.isArray(event?.results) ? event.results : [];
-      const alternatives = results.flatMap((result) => Array.isArray(result?.alternatives) ? result.alternatives : [result]);
-      const heard = alternatives.find((alternative) => typeof alternative?.transcript === 'string' && alternative.transcript.trim());
-      if (heard?.transcript) {
-        setVoiceTranscript(heard.transcript);
-        setRuntimeDiagnostics((current) => ({
-          ...current,
-          voiceMode: mode,
-          recognizedPhrase: heard.transcript,
-          phraseMatch: event?.isFinal ? 'checking complete phrase' : 'partial; not eligible to activate',
-        }));
-      }
-      if (!event?.isFinal || !heard) return;
-      const matchingAlternative = alternatives
-        .map((alternative) => ({
-          alternative,
-          decision: evaluateVoiceRecognition({
-            mode,
-            transcript: alternative?.transcript,
-            phrase: voicePhraseRef.current,
-            confidence: alternative?.confidence,
-            isFinal: true,
-            handled: voiceHandledRef.current,
-          }),
-        }))
-        .find(({ decision }) => decision.phraseMatched);
-      if (!matchingAlternative) {
-        const reason = 'The complete saved phrase was not recognized. Partial or unrelated speech did not activate SOS.';
-        setRuntimeDiagnostics((current) => ({ ...current, voiceMode: mode, phraseMatch: 'NO — complete phrase required' }));
-        if (voiceTestModeRef.current) {
-          voiceHandledRef.current = true;
-          setVoiceStatus('Recognition Failed');
-          setVoiceError(reason);
-          setNotificationMessage(`Recognition test did not match “${voicePhraseRef.current}”. No SOS was created and no SMS was sent.`);
-          setRuntimeDiagnostics((current) => ({ ...current, handler: 'not invoked (recognition-only test)' }));
-          voiceTestModeRef.current = false;
-          setVoiceTestMode(false);
-          stop();
-        } else if (voiceEndToEndTestModeRef.current) {
-          setVoiceStatus('Listening');
-          setVoiceError(reason);
-        } else {
-          setVoiceStatus('Recognition Failed');
-          setVoiceError(reason);
-        }
-        return;
-      }
-      const { decision } = matchingAlternative;
-      if (decision.duplicate) return;
-      setRuntimeDiagnostics((current) => ({ ...current, voiceMode: mode, phraseMatch: 'YES — exact complete phrase' }));
-      voiceHandledRef.current = true;
-      const activationTrigger = decision.trigger;
-      if (!activationTrigger) {
-        setVoiceStatus('Phrase Recognized');
-        setVoiceError('');
-        setNotificationMessage(`Recognition test matched “${voicePhraseRef.current}”. No SOS was created and no SMS was sent.`);
-        setRuntimeDiagnostics((current) => ({ ...current, handler: 'not invoked (recognition-only test)' }));
-        voiceTestModeRef.current = false;
-        setVoiceTestMode(false);
-        stop();
-        return;
-      }
-      const now = Date.now();
-      const reason = voiceActivationGuardRef.current.claim(now, { active: alertActiveRef.current, inProgress: activationInProgressRef.current });
-      if (reason) {
-        setVoiceStatus('Recognition Failed');
-        setVoiceError(reason);
-        if (reason === 'Voice SOS cooldown is active.') {
-          scheduleRestart(ACTIVATION_COOLDOWN_MS + 100);
-        }
-        return;
-      }
-      setVoiceStatus('Phrase Recognized');
-      setRuntimeDiagnostics((current) => ({ ...current, handler: 'calling shared SOS handler' }));
-      console.info(`[Voice SOS] exact phrase recognized; calling shared SOS handler trigger=${activationTrigger}`);
-      if (mode === 'ACTUAL') setVoiceStatus('VOICE SOS ACTIVATED');
-      if (activationTrigger === 'voice_test') {
-        voiceEndToEndTestModeRef.current = false;
-        setVoiceEndToEndTestMode(false);
-      }
-      stop();
-      const handler = activateEmergencyRef.current;
-      if (typeof handler !== 'function') {
-        setVoiceStatus('Recognition Failed');
-        setVoiceError('The shared SOS handler is not ready. Use HOLD FOR SOS.');
-        setRuntimeDiagnostics((current) => ({ ...current, handler: 'invocation failed: handler unavailable', lastError: 'Shared SOS handler is unavailable.' }));
-        return;
-      }
-      setRuntimeDiagnostics((current) => ({ ...current, handler: 'invoked exactly once (shared SOS handler)' }));
-      Promise.resolve(handler(activationTrigger)).then((result) => {
-        if (result?.ok) {
-          setRuntimeDiagnostics((current) => ({ ...current, handler: `SOS confirmed${result.alertId ? ` (#${result.alertId})` : ''}`, lastError: '' }));
-          if (mode !== 'ACTUAL') setVoiceStatus('Emergency SOS Activated');
-        } else {
-          const reason = result?.reason || 'SOS handler did not confirm activation.';
-          setVoiceStatus('Recognition Failed');
-          setVoiceError(reason);
-          setRuntimeDiagnostics((current) => ({ ...current, handler: 'invoked; activation failed', lastError: reason }));
-          voiceHandledRef.current = false;
-          scheduleRestart(2500);
-        }
-      }).catch((error) => {
-        const reason = error?.message || 'Shared SOS handler failed.';
-        setVoiceStatus('Recognition Failed');
-        setVoiceError(reason);
-        setRuntimeDiagnostics((current) => ({ ...current, handler: 'failed', lastError: reason }));
-        voiceHandledRef.current = false;
-        scheduleRestart(2500);
-      });
-    }));
-    subscriptions.push(ExpoSpeechRecognitionModule.addListener('end', () => {
-      recognitionRunning = false;
-      clearRecognitionTimeout();
-      if (!canListen() || voiceHandledRef.current) return;
-      scheduleRestart(450);
-    }));
-    subscriptions.push(ExpoSpeechRecognitionModule.addListener('error', (event) => {
-      recognitionRunning = false;
-      clearRecognitionTimeout();
-      const code = event?.error || 'unknown';
-      if (code === 'aborted') return;
-      if (['no-speech', 'speech-timeout', 'busy', 'network', 'network-timeout', 'server'].includes(code) && canListen()) {
-        const message = code === 'no-speech'
-          ? 'No speech was detected. Listening will retry; speak the complete saved phrase clearly.'
-          : code === 'speech-timeout'
-            ? 'Recognition timed out. Listening will retry.'
-            : ['network', 'network-timeout', 'server'].includes(code)
-              ? 'The speech service could not complete recognition. Check your connection; listening will retry.'
-              : 'The Android speech service is busy. Listening will retry.';
-        setVoiceStatus('Recognition Failed');
-        setVoiceError(message);
-        scheduleRestart(['network', 'network-timeout', 'server'].includes(code) ? 2500 : 800);
-        return;
-      }
-      setVoiceStatus('Recognition Failed');
-      const message = event?.message || `Speech recognition failed (${code}). Check microphone permission, network access, and Android speech services.`;
-      setVoiceError(message);
-    }));
-    if (canListen()) start();
-    else setVoiceStatus(
-      alertActiveRef.current ? 'Emergency SOS Activated' : 'Voice SOS Disabled'
-    );
-    return () => {
-      mounted = false;
-      speechStartRef.current = null;
-      stop();
-      subscriptions.forEach((subscription) => subscription.remove());
-    };
-  }, [voicePreferenceLoaded, voiceEnabled, voiceTestMode, voiceEndToEndTestMode, isFocused, appIsActive, alertActive, voicePhrase, recognitionLocale]);
-
   const setEvidenceDuration = (seconds) => {
     setRecordingDuration(seconds);
     AsyncStorage.setItem('sosEvidenceDurationSeconds_v1', String(seconds)).catch(() => {
@@ -792,9 +497,23 @@ const SOSScreen = () => {
   }, []);
 
   const acknowledgeResponse = async () => {
+    const alertId = lastConfirmedAlertIdRef.current;
+    if (Number.isInteger(alertId)) {
+      try {
+        await resolveSOSAlert(alertId);
+      } catch (error) {
+        Alert.alert('Could not resolve SOS', error?.message || 'The server did not confirm resolution. Location sharing remains active.');
+        return;
+      }
+      if (Platform.OS === 'android' && NativeModules.DirectSms?.stopLiveLocationSharing) {
+        try { await NativeModules.DirectSms.stopLiveLocationSharing(alertId); }
+        catch (error) { console.warn('Could not stop Android SOS location service:', error?.message || error); }
+      }
+    }
     setAlertActive(false);
     alertActiveRef.current = false;
     setEmergencyState('IDLE');
+    if (locationShareTimerRef.current) clearInterval(locationShareTimerRef.current);
     try {
       const sessionKey = `currentSOSSession:${user?.id}`;
       const raw = await AsyncStorage.getItem(sessionKey);
@@ -809,9 +528,202 @@ const SOSScreen = () => {
       console.warn('Could not update the local SOS session state:', error?.message || error);
     }
     Alert.alert(
-      'Alert recorded',
-      'This only dismisses the SOS screen. The recorded alert cannot be canceled here. Any SIM SMS result is shown in the alert status; emergency services were not contacted by the backend.'
+      'Emergency resolved',
+      'SOS is marked resolved and periodic location SMS has stopped. Emergency services were not contacted by the backend.'
     );
+  };
+
+  const startAndroidLiveLocationSharing = async (alertId, userId, loadedContacts = null) => {
+    if (Platform.OS !== 'android' || !NativeModules.DirectSms?.startLiveLocationSharing) return;
+    try {
+      const alreadyHasSmsPermission = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.SEND_SMS);
+      const smsPermission = alreadyHasSmsPermission
+        ? PermissionsAndroid.RESULTS.GRANTED
+        : await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.SEND_SMS, {
+          title: 'Allow SIM location updates during SOS',
+          message: 'SafeSteps uses your SIM to text updated GPS links to your saved emergency contacts every two minutes while SOS is active.',
+          buttonPositive: 'Allow', buttonNegative: 'Not now',
+        });
+      if (smsPermission !== PermissionsAndroid.RESULTS.GRANTED) {
+        setNotificationMessage('Android SMS permission was denied, so periodic SIM location SMS updates cannot run.');
+        return;
+      }
+      if (Number(Platform.Version) >= 33) {
+        const alreadyHasNotifications = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+        const notificationPermission = alreadyHasNotifications
+          ? PermissionsAndroid.RESULTS.GRANTED
+          : await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS, {
+            title: 'Keep SOS location sharing visible',
+            message: 'Android uses an ongoing notification while SafeSteps shares your location during an active SOS.',
+            buttonPositive: 'Allow', buttonNegative: 'Not now',
+          });
+        if (notificationPermission !== PermissionsAndroid.RESULTS.GRANTED) setNotificationMessage('Android notification permission is denied; location sharing will run only if Android allows its foreground service notification.');
+      }
+      const contacts = Array.isArray(loadedContacts) ? loadedContacts : await getEmergencyContacts();
+      if (currentUserIdRef.current !== userId || !alertActiveRef.current || !Array.isArray(contacts) || !contacts.length) return;
+      const recipients = contacts
+        .map((contact) => ({
+          id: contact.id,
+          name: contact.name || 'Emergency contact',
+          phone: normalizeIndianMobile(contact.phone || contact.phone_number || ''),
+        }))
+        .filter((contact) => Boolean(contact.phone));
+      if (!recipients.length) return;
+      await NativeModules.DirectSms.startLiveLocationSharing(alertId, String(userId), JSON.stringify(recipients));
+    } catch (error) {
+      const reason = error?.message || 'Android could not start background location sharing.';
+      setRuntimeDiagnostics((current) => ({ ...current, lastError: reason }));
+      setNotificationMessage(`SOS is active, but background location sharing did not start: ${reason}`);
+    }
+  };
+
+  const sendDirectSmsWithTimeout = (phone, message, deliveryId, timeoutMs = 25000) => (
+    new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const err = new Error('Timed out waiting for Android SMS confirmation.');
+        err.code = 'SMS_TIMEOUT';
+        reject(err);
+      }, timeoutMs);
+      NativeModules.DirectSms.sendSms(phone, message, deliveryId)
+        .then((result) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(result);
+        })
+        .catch((error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(error);
+        });
+    })
+  );
+
+  const sendDirectSimSms = async (alertId, coords, occurredAt, userId, userName, { isRetry = false, onlyContacts = null } = {}) => {
+    if (!userId || currentUserIdRef.current !== userId) {
+      return { status: 'failed', deliveries: [], contacts: [] };
+    }
+    if (!isRetry && !claimSmsAlert(sentSimSmsAlertIdsRef.current, userId, alertId)) {
+      console.info(`[SOS SIM SMS] stage=duplicate_send_blocked alert_id=${alertId}`);
+      return { status: 'unknown', deliveries: [], contacts: [] };
+    }
+    const persistStatus = async (status, deliveries) => {
+      if (currentUserIdRef.current !== userId) return status;
+      setSmsStatus(status);
+      setSmsDeliveries(deliveries);
+      try {
+        await AsyncStorage.setItem(
+          `${SIM_SMS_STATUS_PREFIX}${userId}:${alertId}`,
+          JSON.stringify({ status, deliveries }),
+        );
+      } catch (error) {
+        console.warn('[SOS SIM SMS] stage=status_persist_failed exception_type=%s', error?.name || 'Error');
+      }
+      return status;
+    };
+
+    if (Platform.OS !== 'android' || !NativeModules.DirectSms?.sendSms) {
+      console.error('[SOS SIM SMS] stage=native_module_unavailable');
+      const status = await persistStatus('unavailable', []);
+      return { status, deliveries: [], contacts: [] };
+    }
+
+    await persistStatus('sending', isRetry ? smsDeliveries : []);
+    let contacts;
+    try {
+      contacts = Array.isArray(onlyContacts) ? onlyContacts : await getEmergencyContacts();
+      if (!Array.isArray(contacts)) throw new Error('Saved emergency contacts response was invalid.');
+    } catch (error) {
+      console.error(`[SOS SIM SMS] stage=contacts_load_failed exception_type=${error?.name || 'Error'}`);
+      const deliveries = [{ id: 'contacts', contact_name: 'Saved contacts', phone: '', status: 'failed', error_message: 'Could not load saved emergency contacts.' }];
+      const status = await persistStatus('failed', deliveries);
+      return { status, deliveries, contacts: [] };
+    }
+    if (currentUserIdRef.current !== userId) return { status: 'failed', deliveries: [], contacts: [] };
+
+    const recipients = contacts.map((contact) => ({
+      id: contact.id,
+      contact_name: contact.name || contact.contact_name || 'Emergency contact',
+      phone: String(contact.phone || contact.phone_number || '').trim(),
+    }));
+    if (recipients.length === 0) {
+      console.info(`[SOS SIM SMS] stage=no_contacts alert_id=${alertId}`);
+      const status = await persistStatus('no_contacts', []);
+      return { status, deliveries: [], contacts };
+    }
+
+    try {
+      const alreadyGranted = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.SEND_SMS);
+      const permission = alreadyGranted
+        ? PermissionsAndroid.RESULTS.GRANTED
+        : await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.SEND_SMS, {
+          title: 'Allow SafeSteps to send SOS SMS',
+          message: 'SafeSteps uses your SIM to text your saved emergency contacts and share your live location when you activate SOS.',
+          buttonPositive: 'Allow',
+          buttonNegative: 'Not now',
+        });
+      if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
+        console.warn(`[SOS SIM SMS] stage=permission_denied alert_id=${alertId} permission_status=${permission}`);
+        const deliveries = getPermissionDeniedDeliveries(recipients);
+        const status = await persistStatus('permission_denied', deliveries);
+        return { status, deliveries, contacts };
+      }
+    } catch (error) {
+      console.error(`[SOS SIM SMS] stage=permission_request_failed exception_type=${error?.name || 'Error'}`);
+      const deliveries = getPermissionDeniedDeliveries(recipients);
+      const status = await persistStatus('permission_denied', deliveries);
+      return { status, deliveries, contacts };
+    }
+
+    if (currentUserIdRef.current !== userId) return { status: 'failed', deliveries: [], contacts };
+    const message = formatSosSmsMessage(alertId, coords, occurredAt, userName);
+    const hasCoordinates = Number.isFinite(coords?.latitude) && Number.isFinite(coords?.longitude);
+    console.info(`[SOS SIM SMS] stage=message_location alert_id=${alertId} available=${hasCoordinates} recipient_count=${recipients.length}`);
+
+    const outcomes = [];
+    for (const recipient of recipients) {
+      if (currentUserIdRef.current !== userId) {
+        return { status: 'failed', deliveries: outcomes, contacts };
+      }
+      if (!isValidIndianMobile(recipient.phone)) {
+        console.warn(`[SOS SIM SMS] stage=invalid_number alert_id=${alertId} contact_id=${recipient.id ?? 'unknown'}`);
+        outcomes.push({ ...recipient, status: 'invalid_number', error_code: 'invalid_indian_mobile', delivery_confirmation: 'unavailable' });
+        continue;
+      }
+      const normalizedPhone = normalizeIndianMobile(recipient.phone);
+      const deliveryId = `${userId}:${alertId}:${recipient.id}:initial:${Date.now()}`;
+      const pendingEntry = { ...recipient, phone: normalizedPhone, deliveryId, status: 'sending' };
+      setSmsDeliveries((current) => [...current.filter((row) => String(row.id) !== String(recipient.id)), pendingEntry]);
+      try {
+        await sendDirectSmsWithTimeout(normalizedPhone, message, deliveryId);
+        console.info(`[SOS SIM SMS] stage=sent_by_android alert_id=${alertId} contact_id=${recipient.id ?? 'unknown'}`);
+        outcomes.push({ ...pendingEntry, status: 'sent', error_code: null, error_message: null });
+      } catch (error) {
+        console.error(`[SOS SIM SMS] stage=send_failed alert_id=${alertId} contact_id=${recipient.id ?? 'unknown'} code=${error?.code || 'unknown'}`);
+        outcomes.push({
+          ...pendingEntry,
+          status: 'failed',
+          error_code: error?.code || 'SMS_SEND_FAILED',
+          error_message: error?.message || 'Android could not send this SMS.',
+        });
+      }
+    }
+
+    const mergeRetriedDeliveries = (retriedOutcomes) => {
+      if (!isRetry || !Array.isArray(onlyContacts)) return retriedOutcomes;
+      const retriedIds = new Set(retriedOutcomes.map((row) => String(row.contact_id ?? row.id)));
+      const preserved = smsDeliveries.filter((row) => !retriedIds.has(String(row.contact_id ?? row.id)));
+      return [...preserved, ...retriedOutcomes];
+    };
+    const mergedOutcomes = mergeRetriedDeliveries(outcomes);
+    const sentCount = mergedOutcomes.filter((item) => ['sent', 'delivered'].includes(item.status)).length;
+    const finalStatus = sentCount === mergedOutcomes.length ? 'sent' : sentCount > 0 ? 'partial' : 'failed';
+    await persistStatus(finalStatus, mergedOutcomes);
+    return { status: finalStatus, deliveries: mergedOutcomes, contacts };
   };
 
   const SOS_HISTORY_KEY = 'recentSOSActivations_v1';
@@ -829,144 +741,48 @@ const SOSScreen = () => {
     }
   };
 
-  const sendDirectSimSms = async (alertId, coords, occurredAt, userId) => {
-    if (!__DEV__) {
-      console.warn(`[SOS SIM SMS] stage=not_invoked reason=direct_SIM_is_development_only alert_id=${alertId}`);
-      return 'backend_only';
-    }
-    if (!userId || currentUserIdRef.current !== userId) {
-      console.warn(`[SOS SIM SMS] stage=not_invoked reason=missing_or_changed_user alert_id=${alertId}`);
-      return 'failed';
-    }
-    if (!claimSmsAlert(sentSimSmsAlertIdsRef.current, userId, alertId)) {
-      console.info(`[SOS SIM SMS] stage=duplicate_send_blocked alert_id=${alertId}`);
-      return 'unknown';
-    }
-    const persistStatus = async (status, deliveries) => {
-      if (currentUserIdRef.current !== userId) return status;
-      setSmsStatus(status);
-      setSmsDeliveries(deliveries);
+  const retryFailedSimSms = async () => {
+    const userId = user?.id;
+    const alertId = smsAlertId;
+    if (!Number.isInteger(alertId) || !userId || currentUserIdRef.current !== userId) return;
+    if (Platform.OS === 'android' && NativeModules.DirectSms?.sendSms) {
+      let coords = null;
       try {
-        await AsyncStorage.setItem(
-          `${SIM_SMS_STATUS_PREFIX}${alertId}`,
-          JSON.stringify({ status, deliveries }),
-        );
-      } catch (error) {
-        console.warn('[SOS SIM SMS] stage=status_persist_failed exception_type=%s', error?.name || 'Error');
-      }
-      return status;
-    };
-
-    if (Platform.OS !== 'android' || !NativeModules.DirectSms?.sendSms) {
-      console.error('[SOS SIM SMS] stage=native_module_unavailable');
-      return persistStatus('unavailable', []);
-    }
-
-    await persistStatus('sending', []);
-    let contacts;
-    try {
-      contacts = await getEmergencyContacts();
-      if (!Array.isArray(contacts)) throw new Error('Saved emergency contacts response was invalid.');
-    } catch (error) {
-      console.error(`[SOS SIM SMS] stage=contacts_load_failed exception_type=${error?.name || 'Error'}`);
-      return persistStatus('failed', [{ id: 'contacts', contact_name: 'Saved contacts', phone: '', status: 'failed', error_message: 'Could not load saved emergency contacts.' }]);
-    }
-    if (currentUserIdRef.current !== userId) return;
-
-    const savedRecipients = contacts.map((contact) => ({
-      id: contact.id,
-      contact_name: contact.name || 'Emergency contact',
-      phone: contact.phone || contact.phone_number || '',
-    }));
-    if (savedRecipients.length === 0) {
-      console.info(`[SOS SIM SMS] stage=no_contacts alert_id=${alertId}`);
-      return persistStatus('no_contacts', []);
-    }
-    const developmentTestNumbers = String(process.env.EXPO_PUBLIC_SOS_TEST_PHONE_NUMBERS || '')
-      .split(',')
-      .map((phone) => phone.trim())
-      .filter(Boolean);
-    const allowedDevelopmentPhones = __DEV__
-      ? new Set(filterSmsRecipients(savedRecipients.map((contact) => contact.phone), {
-        developmentMode: true,
-        testPhoneNumbers: developmentTestNumbers,
-      }))
-      : null;
-    const recipients = __DEV__
-      ? savedRecipients.filter((contact) => allowedDevelopmentPhones.has(contact.phone))
-      : savedRecipients;
-    setRuntimeDiagnostics((current) => ({ ...current, testNumbers: `${developmentTestNumbers.length} configured; ${recipients.length} saved-contact matches` }));
-    console.info(`[SOS SIM SMS] stage=development_allowlist configured_numbers=${developmentTestNumbers.length} saved_contacts=${savedRecipients.length} matched_test_contacts=${recipients.length}`);
-    if (__DEV__ && recipients.length === 0) {
-      const reason = developmentTestNumbers.length
-        ? 'No saved emergency contact matches EXPO_PUBLIC_SOS_TEST_PHONE_NUMBERS after phone normalization.'
-        : 'EXPO_PUBLIC_SOS_TEST_PHONE_NUMBERS is not configured; no test SMS was sent.';
-      console.warn(`[SOS SIM SMS] stage=development_test_only alert_id=${alertId} reason=${reason}`);
-      setRuntimeDiagnostics((current) => ({ ...current, sms: 'NOT SENT', lastError: reason }));
-      return persistStatus('development_test_only', savedRecipients.map((contact) => ({
-        ...contact,
-        status: 'not_sent',
-        error_code: 'test_number_not_approved',
-        delivery_confirmation: 'unavailable',
-      })));
-    }
-    if (recipients.length === 0) {
-      console.info(`[SOS SIM SMS] stage=no_contacts alert_id=${alertId}`);
-      return persistStatus('no_contacts', []);
-    }
-
-    try {
-      const permission = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.SEND_SMS, {
-        title: 'Allow SafeSteps to send SOS SMS',
-        message: 'SafeSteps uses your SIM to text your saved emergency contacts when you activate SOS.',
-        buttonPositive: 'Allow',
-        buttonNegative: 'Not now',
-      });
-      if (permission !== PermissionsAndroid.RESULTS.GRANTED) {
-        console.warn(`[SOS SIM SMS] stage=permission_denied alert_id=${alertId} permission_status=${permission}`);
-        return persistStatus('permission_denied', getPermissionDeniedDeliveries(recipients));
-      }
-    } catch (error) {
-      console.error(`[SOS SIM SMS] stage=permission_request_failed exception_type=${error?.name || 'Error'}`);
-      if (__DEV__) {
-        console.error('[SOS SIM SMS] permission request detail:', error?.message || 'No error message provided.');
-      }
-      return persistStatus('permission_denied', getPermissionDeniedDeliveries(recipients));
-    }
-
-    if (currentUserIdRef.current !== userId) return;
-    const message = formatSosSmsMessage(alertId, coords, occurredAt);
-    const hasCoordinates =
-      Number.isFinite(coords?.latitude) && Number.isFinite(coords?.longitude);
-    console.info(`[SOS SIM SMS] stage=message_location alert_id=${alertId} available=${hasCoordinates} recipient_count=${recipients.length}`);
-    const outcomes = [];
-    for (const recipient of recipients) {
-      if (currentUserIdRef.current !== userId) {
-        console.warn(`[SOS SIM SMS] stage=user_changed_before_send alert_id=${alertId}`);
-        return 'failed';
-      }
-      if (!isValidIndianMobile(recipient.phone)) {
-        console.warn(`[SOS SIM SMS] stage=invalid_number alert_id=${alertId} contact_id=${recipient.id ?? 'unknown'}`);
-        outcomes.push({ ...recipient, status: 'invalid_number', delivery_confirmation: 'unavailable' });
-        continue;
-      }
-      try {
-        await NativeModules.DirectSms.sendSms(normalizeIndianMobile(recipient.phone), message);
-        console.info(`[SOS SIM SMS] stage=accepted_by_android alert_id=${alertId} contact_id=${recipient.id ?? 'unknown'} delivery_confirmation=unavailable`);
-        outcomes.push({ ...recipient, status: 'accepted_by_android', delivery_confirmation: 'unavailable' });
-      } catch (error) {
-        console.error(`[SOS SIM SMS] stage=send_failed alert_id=${alertId} contact_id=${recipient.id ?? 'unknown'} code=${error?.code || 'unknown'}`);
-        if (__DEV__) {
-          console.error('[SOS SIM SMS] send failure detail:', error?.message || 'No error message provided.');
+        const position = await getForegroundLocation({ accuracy: Location.Accuracy.High, timeoutMs: 10000 });
+        if (Number.isFinite(position?.coords?.latitude) && Number.isFinite(position?.coords?.longitude)) {
+          coords = { latitude: position.coords.latitude, longitude: position.coords.longitude };
         }
-        outcomes.push({ ...recipient, status: 'failed', error_code: error?.code || 'SMS_SEND_FAILED', delivery_confirmation: 'unavailable' });
+      } catch {
+        try {
+          const rawSession = await AsyncStorage.getItem(`currentSOSSession:${userId}`);
+          const parsed = rawSession ? JSON.parse(rawSession) : null;
+          if (parsed?.id === alertId && parsed?.coords) coords = parsed.coords;
+        } catch {}
       }
+      const retryableStatuses = new Set(['failed', 'permission_denied', 'invalid_number', 'blocked_development', 'not_configured', 'simulated']);
+      const failedRows = smsDeliveries.filter((row) => retryableStatuses.has(row.status) && row.id !== 'contacts' && (row.phone || row.phone_number));
+      const hasSucceededRows = smsDeliveries.some((row) => ['sent', 'delivered'].includes(row.status));
+      const onlyContacts = hasSucceededRows && failedRows.length > 0
+        ? failedRows.map((row) => ({ id: row.contact_id ?? row.id, name: row.contact_name, phone: row.phone || row.phone_number }))
+        : null;
+      const result = await sendDirectSimSms(alertId, coords, new Date().toISOString(), userId, user?.name, { isRetry: true, onlyContacts });
+      setNotificationMessage(getSmsStatusMessage(result.status));
+      if (alertActiveRef.current && result.status !== 'permission_denied' && result.status !== 'no_contacts') {
+        await startAndroidLiveLocationSharing(alertId, userId, onlyContacts ? null : result.contacts);
+      }
+      return;
     }
-    const acceptedCount = outcomes.filter((item) => item.status === 'accepted_by_android').length;
-    return persistStatus(
-      acceptedCount === outcomes.length ? 'accepted_by_android' : acceptedCount > 0 ? 'partial_by_android' : 'failed',
-      outcomes,
-    );
+    try {
+      setSmsStatus('sending');
+      const result = await retrySOSAlertSms(alertId);
+      if (currentUserIdRef.current !== userId) return;
+      setSmsStatus(result.sms_status || 'unknown');
+      setSmsDeliveries(result.sms_deliveries || []);
+      await AsyncStorage.setItem(`${SIM_SMS_STATUS_PREFIX}${userId}:${alertId}`, JSON.stringify(result));
+    } catch (error) {
+      setSmsStatus('failed');
+      setNotificationMessage(error?.message || 'The SMS provider retry request failed.');
+    }
   };
 
   // Centralized emergency activator
@@ -1008,7 +824,7 @@ const SOSScreen = () => {
       setAlertActive(true);
       alertActiveRef.current = true;
       setEmergencyState('SENDING_LOCATION');
-      setNotificationMessage(trigger === 'voice' ? 'Voice SOS phrase detected. Getting your current location...' : 'Getting your current location for the SOS alert...');
+      setNotificationMessage('Getting your current location for the SOS alert...');
       console.info(`[SOS] stage=location_requested trigger=${trigger}`);
       let coords = null;
       let locationWarning = '';
@@ -1024,11 +840,18 @@ const SOSScreen = () => {
             ? position.coords.accuracy
             : undefined,
         };
+        if (!Number.isFinite(coords.latitude) || !Number.isFinite(coords.longitude)
+          || coords.latitude < -90 || coords.latitude > 90
+          || coords.longitude < -180 || coords.longitude > 180) {
+          throw new Error('GPS returned invalid coordinates.');
+        }
+        setLastLocationUpdate(occurredAt);
         console.info(
           `[SOS] stage=location_acquired available=true accuracy_meters=${Number.isFinite(coords.accuracy_meters) ? coords.accuracy_meters : 'unknown'}`
         );
         setRuntimeDiagnostics((current) => ({ ...current, gps: `captured (${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)})` }));
       } catch (error) {
+        coords = null;
         locationWarning =
           error?.message || 'Current location is unavailable; the alert will be sent without GPS coordinates.';
         console.warn(
@@ -1076,11 +899,7 @@ const SOSScreen = () => {
         }
         const response = await submitSOSAlert({
           client_request_id: sosRequestIdRef.current,
-          activation_method: ['voice', 'voice_test'].includes(trigger)
-            ? 'voice'
-            : trigger === 'shake'
-              ? 'shake'
-              : 'button',
+          activation_method: trigger === 'voice' || trigger === 'shake' ? trigger : 'button',
           latitude: coords?.latitude ?? null,
           longitude: coords?.longitude ?? null,
           accuracy_meters: coords?.accuracy_meters,
@@ -1098,11 +917,9 @@ const SOSScreen = () => {
         console.info(
           `[SOS] stage=alert_confirmed alert_id=${response.alert_id} trigger=${trigger}`
         );
-        setSmsStatus(response.sms_status || 'unknown');
+        setSmsStatus('pending');
         setSmsAlertId(response.alert_id);
-        const backendDeliveries = Array.isArray(response.sms_deliveries) ? response.sms_deliveries : [];
-        setSmsDeliveries(backendDeliveries);
-        console.info(`[SOS SMS] stage=backend_status alert_id=${response.alert_id} overall=${response.sms_status || 'missing'} contacts=${backendDeliveries.length}`);
+        setSmsDeliveries([]);
         sosRequestIdRef.current = null;
         AsyncStorage.removeItem(pendingRequestKey).catch((storageError) => {
           console.warn('[SOS] stage=request_id_clear_failed', storageError?.message || storageError);
@@ -1122,7 +939,7 @@ const SOSScreen = () => {
         }
         await persistSosActivation({ trigger, coords, alertId: response.alert_id });
         setEmergencyState('RECORDED');
-        setRuntimeDiagnostics((current) => ({ ...current, backend: `SOS record confirmed (#${response.alert_id})`, sms: getSmsDeliveryLabel(response.sms_status) }));
+        setRuntimeDiagnostics((current) => ({ ...current, backend: `CONFIRMED (#${response.alert_id})`, sms: 'SENDING' }));
         setNotificationMessage('SOS confirmed and recorded. Checking SMS results and evidence capture.');
         if (evidenceConsentRef.current) {
           try {
@@ -1178,23 +995,35 @@ const SOSScreen = () => {
           const reason = 'Automatic evidence recording is disabled. Turn on “Automatically record each confirmed SOS” before activating SOS.';
           setRuntimeDiagnostics((current) => ({ ...current, evidence: 'NOT ENABLED', cameraNavigation: 'not opened (automatic recording disabled)', recording: 'not started', evidenceUpload: 'not attempted', lastError: reason }));
         }
-        // The backend is the production SMS sender. Direct SIM SMS is only a
-        // development fallback, and only to the explicit Expo test-number allowlist.
-        const backendAcceptedSms = backendDeliveries.some((delivery) =>
-          ['accepted', 'delivered'].includes(delivery.status)
-        );
-        const backendSmsStillPending = backendDeliveries.some((delivery) =>
-          ['pending', 'sending'].includes(delivery.status)
-        );
         let effectiveSmsStatus = response.sms_status || 'unknown';
-        if (__DEV__ && !backendAcceptedSms && !backendSmsStillPending) {
-          console.info(`[SOS SMS] backend did not confirm a provider send status=${response.sms_status || 'missing'}; checking the development-only SIM allowlist`);
-          effectiveSmsStatus = await sendDirectSimSms(response.alert_id, coords, occurredAt, activationUserId);
+        let effectiveSmsDeliveries = Array.isArray(response.sms_deliveries) ? response.sms_deliveries : [];
+        let loadedContacts = null;
+        const backendDispatchedSms = ['accepted', 'delivered'].includes(effectiveSmsStatus);
+        if (Platform.OS === 'android' && !backendDispatchedSms && effectiveSmsStatus !== 'no_contacts') {
+          console.info(`[SOS SMS] backend status=${effectiveSmsStatus}; dispatching direct SIM SMS to saved emergency contacts`);
+          const simResult = await sendDirectSimSms(
+            response.alert_id,
+            coords,
+            occurredAt,
+            activationUserId,
+            response.user_name || user?.name,
+          );
+          effectiveSmsStatus = simResult.status;
+          effectiveSmsDeliveries = simResult.deliveries;
+          loadedContacts = simResult.contacts;
         }
         const smsSummary = getSmsStatusMessage(effectiveSmsStatus);
         setSmsStatus(effectiveSmsStatus);
+        setSmsDeliveries(effectiveSmsDeliveries);
+        AsyncStorage.setItem(
+          `${SIM_SMS_STATUS_PREFIX}${activationUserId}:${response.alert_id}`,
+          JSON.stringify({ status: effectiveSmsStatus, deliveries: effectiveSmsDeliveries }),
+        ).catch((error) => console.warn('[SOS SMS] stage=status_persist_failed exception_type=%s', error?.name || 'Error'));
         setRuntimeDiagnostics((current) => ({ ...current, sms: getSmsDeliveryLabel(effectiveSmsStatus) }));
         console.info(`[SOS SMS] stage=final_status alert_id=${response.alert_id} result=${getSmsDeliveryLabel(effectiveSmsStatus)} raw_status=${effectiveSmsStatus}`);
+        if (effectiveSmsStatus !== 'no_contacts' && effectiveSmsStatus !== 'permission_denied' && alertActiveRef.current) {
+          await startAndroidLiveLocationSharing(response.alert_id, activationUserId, loadedContacts);
+        }
         setNotificationMessage(
           locationWarning
             ? `${response.message} ${locationWarning} ${smsSummary}`
@@ -1222,20 +1051,32 @@ const SOSScreen = () => {
 
   activateEmergencyRef.current = activateEmergency;
 
-  const toggleShakeSOS = async (enabled) => {
-    const previousValue = shakeEnabled;
+  const setShakeSOS = async (enabled) => {
     setShakeEnabled(enabled);
-    setShakeStatus(enabled ? 'Shake SOS Active' : 'Shake SOS Disabled');
+    shakePeaksRef.current = [];
+    try { await AsyncStorage.setItem(SHAKE_SOS_ENABLED_KEY, String(enabled)); }
+    catch { Alert.alert('Setting not saved', 'Shake SOS preference could not be saved.'); }
+  };
+
+  const setVoiceSOS = async (enabled) => {
+    if (!enabled) {
+      setVoiceEnabled(false);
+      setVoiceStatus('Voice SOS is off');
+      try { await AsyncStorage.setItem(VOICE_SOS_ENABLED_KEY, 'false'); } catch {}
+      try { ExpoSpeechRecognitionModule.abort(); } catch {}
+      return;
+    }
     try {
-      await AsyncStorage.setItem(SHAKE_SOS_ENABLED_KEY, enabled ? 'true' : 'false');
+      if (!ExpoSpeechRecognitionModule.isRecognitionAvailable()) throw new Error('Speech recognition is unavailable on this device.');
+      const permission = await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+      if (!permission.granted) throw new Error('Microphone permission is required for Voice SOS.');
+      await AsyncStorage.setItem(VOICE_SOS_ENABLED_KEY, 'true');
+      setVoiceEnabled(true);
+      setVoiceStatus('Voice SOS is starting');
     } catch (error) {
-      setShakeEnabled(previousValue);
-      setShakeStatus('Shake SOS setting could not be saved.');
-      Alert.alert(
-        'Shake SOS setting not saved',
-        'Your preference could not be saved. Please try again.'
-      );
-      if (__DEV__) console.warn('[Shake SOS] preference save failed:', error?.message || error);
+      setVoiceEnabled(false);
+      setVoiceStatus(error?.message || 'Voice SOS could not be enabled');
+      Alert.alert('Voice SOS unavailable', error?.message || 'Speech recognition could not be enabled.');
     }
   };
 
@@ -1539,14 +1380,6 @@ const SOSScreen = () => {
     FAILED: pendingEvidenceUri ? 'Upload failed; recording saved locally' : 'Recording failed',
   }[evidenceState] || evidenceState;
 
-  const displayedVoiceMode = voiceTestMode
-    ? 'TEST'
-    : voiceEndToEndTestMode
-      ? 'DEVELOPMENT_TEST'
-      : voiceEnabled
-        ? 'ACTUAL'
-        : 'OFF';
-
   return (
     <>
     <ScrollView style={styles.container} contentContainerStyle={styles.contentContainer}>
@@ -1578,16 +1411,17 @@ const SOSScreen = () => {
                   ? 'SafeSteps could not confirm that the alert was recorded. Check your connection and try again.'
                   : holdActive
                     ? 'Keep holding to activate SOS.'
-                    : 'Hold the button for 3 seconds or say your Voice SOS phrase while this screen is open.'}
+                    : 'Hold the button for 3 seconds to activate SOS.'}
         </Text>
       </View>
 
       {emergencyState !== 'IDLE' ? (
         <View style={styles.activationDetails} accessibilityLiveRegion="polite">
-          <Text style={styles.activationDetailText}>SOS: {alertActive ? 'EMERGENCY ACTIVE' : emergencyState.replaceAll('_', ' ')}</Text>
+          <Text style={styles.activationDetailText}>SOS Status: {alertActive ? 'ACTIVE' : emergencyState.replaceAll('_', ' ')}</Text>
           <Text style={styles.activationDetailText}>GPS: {runtimeDiagnostics.gps.startsWith('captured') ? 'LOCATION CAPTURED' : runtimeDiagnostics.gps.toUpperCase()}</Text>
-          <Text style={styles.activationDetailText}>Backend: {runtimeDiagnostics.backend}</Text>
-          <Text style={styles.activationDetailText}>SMS: {smsStatus ? getSmsDeliveryLabel(smsStatus) : 'NOT SENT'}</Text>
+          <Text style={styles.activationDetailText}>Backend Status: {runtimeDiagnostics.backend}</Text>
+          <Text style={styles.activationDetailText}>Emergency Contact SMS: {smsStatus ? getSmsDeliveryLabel(smsStatus) : 'PENDING'}</Text>
+          <Text style={styles.activationDetailText}>Last Location Update: {lastLocationUpdate ? new Date(lastLocationUpdate).toLocaleTimeString() : 'Not updated yet'}</Text>
           <Text style={styles.activationDetailText}>Evidence: {evidenceStatusLabel}</Text>
           {Number.isInteger(lastConfirmedAlertIdRef.current) ? <Text style={styles.activationDetailText}>SOS record: #{lastConfirmedAlertIdRef.current}</Text> : null}
           {runtimeDiagnostics.lastError ? <Text accessibilityRole="alert" style={styles.activationFailure}>{runtimeDiagnostics.lastError}</Text> : null}
@@ -1607,12 +1441,35 @@ const SOSScreen = () => {
               </Text>
               <Text style={styles.smsDeliveryStatus}>
                 {getSmsDeliveryLabel(delivery.status)}
-                {delivery.error_code ? ` — ${delivery.error_code}` : ''}
+                {delivery.error_message || delivery.error_code ? ` — ${delivery.error_message || delivery.error_code}` : ''}
               </Text>
             </View>
           ))}
+          {(smsDeliveries.some((delivery) => ['failed', 'permission_denied', 'invalid_number', 'blocked_development', 'not_configured', 'simulated'].includes(delivery.status))
+            || (smsDeliveries.length === 0 && ['failed', 'permission_denied'].includes(smsStatus))) ? (
+            <TouchableOpacity style={styles.smsRetry} onPress={retryFailedSimSms}>
+              <Text style={styles.smsRetryText}>Retry failed SMS</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       ) : null}
+
+      <View style={styles.triggerSettings}>
+        <View style={styles.triggerSettingRow}>
+          <View style={styles.triggerSettingText}>
+            <Text style={styles.activationDetailText}>Shake SOS</Text>
+            <Text style={styles.triggerHint}>Three firm shakes activate SOS while this screen is open.</Text>
+          </View>
+          <Switch accessibilityLabel="Enable Shake SOS" value={shakeEnabled} onValueChange={setShakeSOS} />
+        </View>
+        <View style={styles.triggerSettingRow}>
+          <View style={styles.triggerSettingText}>
+            <Text style={styles.activationDetailText}>Voice SOS</Text>
+            <Text style={styles.triggerHint}>{voiceStatus}</Text>
+          </View>
+          <Switch accessibilityLabel="Enable Voice SOS" value={voiceEnabled} onValueChange={setVoiceSOS} />
+        </View>
+      </View>
 
       {/* Main Trigger Button */}
       <View style={styles.triggerContainer}>
@@ -1653,7 +1510,7 @@ const SOSScreen = () => {
       {/* Response Control & Acknowledge */}
       {alertActive && (
         <TouchableOpacity style={styles.deactivateButton} onPress={acknowledgeResponse}>
-          <Text style={styles.deactivateButtonText}>Dismiss this screen</Text>
+          <Text style={styles.deactivateButtonText}>Resolve emergency and stop sharing</Text>
         </TouchableOpacity>
       )}
 
@@ -1705,95 +1562,6 @@ const SOSScreen = () => {
             <Text style={styles.evidenceRetryText}>Retry {recordingDuration}-second recording</Text>
           </TouchableOpacity>
         ) : null}
-      </View>
-
-      {/* Shake SOS settings */}
-      <View style={styles.sectionCard}>
-        <Text style={styles.sectionTitle}>Shake SOS</Text>
-        <Text style={styles.voiceHelp}>
-          When enabled, shake the phone three times while this screen is visible and the app is in the foreground to activate SOS.
-        </Text>
-        <View style={styles.evidenceConsentRow}>
-          <Text style={styles.evidenceConsentText}>Enable Shake SOS</Text>
-          <Switch
-            accessibilityLabel="Enable Shake SOS"
-            value={shakeEnabled}
-            disabled={!shakePreferenceLoaded}
-            onValueChange={toggleShakeSOS}
-            trackColor={{ false: '#64748b', true: '#EC167B' }}
-            thumbColor={shakeEnabled ? '#FFFFFF' : '#CBD5E1'}
-          />
-        </View>
-        <Text accessibilityLiveRegion="polite" style={styles.voiceStatus}>
-          Shake SOS: {shakeStatus}
-        </Text>
-      </View>
-
-      {/* Voice SOS settings */}
-      <View style={styles.sectionCard}>
-        <Text style={styles.sectionTitle}>Voice SOS</Text>
-        <Text style={styles.voiceHelp}>When enabled, SafeSteps listens only while the SOS screen is visible and the app is in the foreground. Voice SOS does not work on the lock screen or in the background.</Text>
-        <View style={styles.evidenceConsentRow}>
-          <Text style={styles.evidenceConsentText}>Enable Voice SOS</Text>
-          <Switch
-            accessibilityLabel="Enable Voice SOS"
-            value={voiceEnabled}
-            disabled={!voicePreferenceLoaded}
-            onValueChange={toggleVoiceSOS}
-            trackColor={{ false: '#64748b', true: '#EC167B' }}
-            thumbColor={voiceEnabled ? '#FFFFFF' : '#CBD5E1'}
-          />
-        </View>
-        <Text accessibilityLiveRegion="polite" style={styles.voiceStatus}>Voice SOS: {voiceStatus}</Text>
-        <Text style={styles.voiceHelp}>Recognition mode: {displayedVoiceMode}{displayedVoiceMode === 'TEST' ? ' — recognition only; SOS cannot activate.' : displayedVoiceMode === 'ACTUAL' ? ' — the exact saved phrase activates the real SOS workflow.' : ''}</Text>
-        <Text style={styles.voicePermission}>Microphone permission: {voicePermissionStatus}</Text>
-        <Text style={styles.voiceLabel}>Emergency phrase (default: “Help me, activate SOS”)</Text>
-        <TextInput
-          accessibilityLabel="Custom Voice SOS emergency phrase"
-          value={voicePhraseDraft}
-          onChangeText={setVoicePhraseDraft}
-          placeholder="Help me, activate SOS"
-          placeholderTextColor="#94A3B8"
-          autoCapitalize="sentences"
-          style={styles.voiceInput}
-        />
-        <TouchableOpacity style={styles.voiceButton} onPress={saveVoicePhrase}>
-          <Text style={styles.voiceButtonText}>Save emergency phrase</Text>
-        </TouchableOpacity>
-        <View style={styles.voiceButtonRow}>
-          <TouchableOpacity disabled={voiceEnabled || voiceEndToEndTestMode} style={[styles.voiceButton, styles.voiceTestButton, (voiceEnabled || voiceEndToEndTestMode) && styles.voiceButtonDisabled]} onPress={testVoiceRecognition}>
-            <Text style={styles.voiceButtonText}>{voiceTestMode ? 'TEST MODE — no SOS' : voiceEnabled ? 'Turn off Voice SOS to run recognition-only test' : 'Test Voice Recognition (recognition only)'}</Text>
-          </TouchableOpacity>
-          {voiceTestMode ? <TouchableOpacity style={styles.voiceCancelButton} onPress={() => { voiceTestModeRef.current = false; setVoiceTestMode(false); try { ExpoSpeechRecognitionModule.abort(); } catch {} }}><Text style={styles.voiceButtonText}>Stop</Text></TouchableOpacity> : null}
-        </View>
-        {__DEV__ ? (
-          <>
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel={voiceEndToEndTestMode ? 'Stop development Voice SOS end-to-end test' : 'Arm development Voice SOS end-to-end test'}
-              disabled={voiceTestMode || voiceEnabled}
-              style={[styles.voiceButton, voiceEndToEndTestMode && styles.voiceE2EActive, (voiceTestMode || voiceEnabled) && styles.voiceButtonDisabled]}
-              onPress={confirmVoiceEndToEndTest}
-            >
-              <Text style={styles.voiceButtonText}>{voiceEndToEndTestMode ? 'Stop development end-to-end test' : 'Development-only: Test full Voice SOS'}</Text>
-            </TouchableOpacity>
-            {voiceEndToEndTestMode ? <Text accessibilityLiveRegion="polite" style={styles.voiceHelp}>End-to-end test armed. Say the complete saved phrase to create one test SOS record and run location, allowlisted SMS, and enabled evidence capture.</Text> : null}
-          </>
-        ) : null}
-        {voiceTranscript ? <Text style={styles.voiceHelp}>Last recognized: {voiceTranscript}</Text> : null}
-        <View accessibilityLiveRegion="polite" style={styles.voiceDiagnostics}>
-          <Text style={styles.voiceDiagnosticText}>Recognition mode: {runtimeDiagnostics.voiceMode}</Text>
-          <Text style={styles.voiceDiagnosticText}>Recognized phrase: {runtimeDiagnostics.recognizedPhrase}</Text>
-          <Text style={styles.voiceDiagnosticText}>Phrase match: {runtimeDiagnostics.phraseMatch}</Text>
-          <Text style={styles.voiceDiagnosticText}>SOS handler: {runtimeDiagnostics.handler}</Text>
-          <Text style={styles.voiceDiagnosticText}>Backend event: {runtimeDiagnostics.backend}</Text>
-          <Text style={styles.voiceDiagnosticText}>SMS result: {runtimeDiagnostics.sms}</Text>
-          <Text style={styles.voiceDiagnosticText}>Camera navigation: {runtimeDiagnostics.cameraNavigation}</Text>
-          <Text style={styles.voiceDiagnosticText}>Recording: {runtimeDiagnostics.recording}</Text>
-          <Text style={styles.voiceDiagnosticText}>Evidence upload: {runtimeDiagnostics.evidenceUpload}</Text>
-        </View>
-        {voiceError ? <Text accessibilityRole="alert" style={styles.voiceError}>{voiceError}</Text> : null}
-        <Text style={styles.voiceHelp}>Speak the complete saved phrase clearly. Partial or similar phrases are ignored. Recognition may depend on an Android speech service or network. The test only reports phrase recognition; it does not create an SOS or send SMS.</Text>
       </View>
 
       {notificationMessage ? (
@@ -1910,6 +1678,20 @@ const styles = StyleSheet.create({
     marginVertical: 20,
     width: '100%',
   },
+  triggerSettings: {
+    alignSelf: 'stretch',
+    backgroundColor: '#1E293B',
+    borderColor: '#334155',
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 10,
+    marginTop: 4,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  triggerSettingRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
+  triggerSettingText: { flex: 1, paddingRight: 10 },
+  triggerHint: { color: '#CBD5E1', fontSize: 11, lineHeight: 15, marginTop: 3 },
   sosButton: {
     width: 220,
     height: 220,
@@ -1991,26 +1773,6 @@ const styles = StyleSheet.create({
   toggleButtonActive: {
     backgroundColor: '#2563eb',
   },
-  voiceHelp: {
-    color: '#CBD5E1',
-    fontSize: 12,
-    lineHeight: 18,
-    marginBottom: 12,
-  },
-  voiceDiagnostics: { backgroundColor: '#0F172A', borderColor: '#334155', borderRadius: 8, borderWidth: 1, gap: 4, marginTop: 12, padding: 10 },
-  voiceDiagnosticText: { color: '#CBD5E1', fontSize: 11, lineHeight: 16 },
-  voiceStatus: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', marginTop: 12 },
-  voicePermission: { color: '#CBD5E1', fontSize: 12, marginTop: 5 },
-  voiceLabel: { color: '#FFFFFF', fontSize: 13, fontWeight: '700', marginTop: 14, marginBottom: 7 },
-  voiceInput: { backgroundColor: '#0F172A', borderColor: '#475569', borderRadius: 8, borderWidth: 1, color: '#FFFFFF', minHeight: 48, paddingHorizontal: 12, width: '100%' },
-  voiceButtonRow: { alignItems: 'center', flexDirection: 'row', gap: 8, width: '100%' },
-  voiceButton: { alignItems: 'center', backgroundColor: '#7E2258', borderRadius: 8, justifyContent: 'center', marginTop: 10, minHeight: 44, paddingHorizontal: 12, width: '100%' },
-  voiceTestButton: { flex: 1 },
-  voiceButtonDisabled: { opacity: 0.5 },
-  voiceE2EActive: { backgroundColor: '#9A3412' },
-  voiceCancelButton: { alignItems: 'center', backgroundColor: '#475569', borderRadius: 8, justifyContent: 'center', marginTop: 10, minHeight: 44, paddingHorizontal: 18 },
-  voiceButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
-  voiceError: { color: '#FCA5A5', fontSize: 12, lineHeight: 18, marginTop: 9 },
   thresholdRow: {
     alignItems: 'center',
     flexDirection: 'row',

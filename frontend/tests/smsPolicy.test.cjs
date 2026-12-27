@@ -41,25 +41,23 @@ test('non-development mode preserves saved SMS recipients', () => {
   );
 });
 
-test('SOS SMS includes alert ID, time, and the required Google Maps GPS link', () => {
-  assert.equal(
-    formatSosSmsMessage(
-      39,
-      { latitude: 12.9716, longitude: 77.5946 },
-      '2026-10-22T07:46:20.217Z',
-    ),
-    'SafeSteps SOS emergency alert #39. I need help. Time: 2026-10-22T07:46:20.217Z. Location: https://www.google.com/maps?q=12.9716,77.5946',
-  );
+test('SOS SMS contains the requested emergency wording, identity, timestamp, and Google Maps link', () => {
+  const message = formatSosSmsMessage(39, { latitude: 12.9716, longitude: 77.5946 }, '2026-10-22T07:46:20.217Z', 'Asha');
+  assert.match(message, /🚨 EMERGENCY ALERT!/);
+  assert.match(message, /I need immediate help/);
+  assert.match(message, /Name: Asha/);
+  assert.match(message, /https:\/\/www\.google\.com\/maps\?q=12\.9716,77\.5946/);
+  assert.match(message, /2026-10-22T07:46:20\.217Z/);
 });
 
 test('SOS SMS clearly reports when GPS coordinates are unavailable', () => {
   assert.match(
     formatSosSmsMessage(39, null, '2026-10-22T07:46:20.217Z'),
-    /Location unavailable: GPS coordinates could not be obtained/,
+    /My current location:\nLocation unavailable/,
   );
   assert.match(
     formatSosSmsMessage(null, null, '2026-10-22T07:46:20.217Z'),
-    /SafeSteps SOS emergency alert\./,
+    /🚨 EMERGENCY ALERT!/,
   );
 });
 

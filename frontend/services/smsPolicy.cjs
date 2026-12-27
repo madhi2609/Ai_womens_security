@@ -11,12 +11,12 @@ function filterSmsRecipients(savedPhones, { developmentMode, testPhoneNumbers = 
   return uniquePhones.filter((phone) => allowed.has(normalizePhone(phone)));
 }
 
-function formatSosSmsMessage(alertId, coords, occurredAt) {
-  const alertReference = alertId == null ? '' : ` #${alertId}`;
+function formatSosSmsMessage(alertId, coords, occurredAt, userName) {
   const location = Number.isFinite(coords?.latitude) && Number.isFinite(coords?.longitude)
-    ? `Location: https://www.google.com/maps?q=${coords.latitude},${coords.longitude}`
-    : 'Location unavailable: GPS coordinates could not be obtained. Please contact me to confirm my location.';
-  return `SafeSteps SOS emergency alert${alertReference}. I need help. Time: ${occurredAt}. ${location}`;
+    ? `https://www.google.com/maps?q=${coords.latitude},${coords.longitude}`
+    : 'Location unavailable';
+  const identity = userName ? `\nName: ${String(userName).trim()}` : '';
+  return `🚨 EMERGENCY ALERT!\n\nI need immediate help. My SOS has been activated through SafeSteps.${identity}\n\nMy current location:\n${location}\n\nPlease contact me immediately and arrange emergency assistance.\n\nThis is an automated emergency alert.\n\nAlert #${alertId ?? 'pending'} · ${occurredAt}`;
 }
 
 function claimSmsAlert(sentAlerts, userId, alertId) {

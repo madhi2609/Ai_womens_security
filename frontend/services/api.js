@@ -41,16 +41,23 @@ export async function apiRequest(
     }
     return data;
   } catch (error) {
+    const errorMessage = typeof error?.message === "string" ? error.message : "";
     if (
       error?.name === "AbortError" ||
       controller.signal.aborted ||
-      error?.message?.includes("Fetch request has been canceled")
+      errorMessage.includes("Fetch request has been canceled") ||
+      /SocketTimeoutException/i.test(errorMessage)
     ) {
       throw new Error(
         `The request timed out after ${Math.ceil(timeoutMs / 1000)} seconds. Check that the backend is reachable and try again.`
       );
     }
-    if (error instanceof TypeError) {
+    if (
+      error instanceof TypeError ||
+      /fetch failed|ConnectException|Failed to connect to|Network request failed|UnknownHostException|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH/i.test(
+        errorMessage
+      )
+    ) {
       if (__DEV__) {
         console.error("API request failed.", error);
       }

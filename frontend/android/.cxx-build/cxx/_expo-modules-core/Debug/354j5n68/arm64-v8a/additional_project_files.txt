@@ -1,0 +1,1 @@
+C:\Projects\Ai_powered_womens_security\frontend\android\.cxx-build\cxx\_expo-modules-core\Debug\354j5n68\arm64-v8a\CMakeFiles\expo-modules-pch.dir\cmake_pch.hxx
